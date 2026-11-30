@@ -1,20 +1,21 @@
 import { Type } from '@sinclair/typebox';
-import { StandardResponse, CoreDeviceResponse, CoreEntityLink, CoreEntityStyle, CoreEntityExternalIdInput, GeoJSONFeatureGeometryPoint } from '../../common/types.js';
+import { StandardResponse, CoreDeviceResponse, CoreEntityLink, CoreEntityStyle, CoreEntityExternalId, GeoJSONFeatureGeometryPoint } from '../../common/types.js';
 import { sql, getTableColumns } from 'drizzle-orm';
 import Schema from '@openaddresses/batch-schema';
 import Err from '@openaddresses/batch-error';
-import Auth, { AuthUser, AuthResource, AuthResourceAccess } from '../../common/auth.js';
+import Auth, { AuthUser, AuthResource } from '../../common/auth.js';
 import { CoreEntity } from '../../common/schema.js';
-import { sharedWith, setChannels, setExternalId, toExternalId } from '../../common/models/CoreEntity.js';
+import { sharedWith, setChannels, setExternalId } from '../../common/models/CoreEntity.js';
 import { LayerMapping_Destination } from '../../common/enums.js';
 import type ConfigStateless from '../config.js';
 import { userChannels } from '../../common/control/tak-channels.js';
-import DeviceControl from '../lib/control/device.js';
+import EntityControl from '../lib/control/entity.js';
+import { notifyCoreDevice } from '../lib/core-device.js';
 import { uniqueViolation } from '../lib/pg-error.js';
 import * as Default from '../lib/limits.js';
 
 export default async function router(schema: Schema, config: ConfigStateless) {
-    const deviceControl = new DeviceControl(config);
+    const deviceControl = new EntityControl(config, 'Device');
 
     await schema.get('/core/device', {
         name: 'List Devices',
@@ -43,13 +44,7 @@ export default async function router(schema: Schema, config: ConfigStateless) {
         }),
     }, async (req, res) => {
         try {
-            const auth = await Auth.is_auth(config, req, {
-                scope: 'device:read',
-                resources: [
-                    { access: AuthResourceAccess.CONNECTION },
-                    { access: AuthResourceAccess.LAYER },
-                ],
-            });
+            const auth = await Auth.is_auth(config, req);
 
             const filterChannels = req.query.channel === undefined
                 ? []
@@ -109,19 +104,13 @@ export default async function router(schema: Schema, config: ConfigStateless) {
         res: CoreDeviceResponse,
     }, async (req, res) => {
         try {
-            const auth = await Auth.is_auth(config, req, {
-                scope: 'device:read',
-                resources: [
-                    { access: AuthResourceAccess.CONNECTION },
-                    { access: AuthResourceAccess.LAYER },
-                ],
-            });
+            const auth = await Auth.is_auth(config, req);
 
             const connection = auth instanceof AuthResource ? await deviceControl.resourceConnection(auth) : null;
 
             const device = await config.models.CoreDevice.augmented_from(req.params.device);
 
-            await deviceControl.ensureDeviceAccess(auth, device, connection);
+            await deviceControl.ensureAccess(auth, device, connection);
 
             res.json(device);
         } catch (err) {
@@ -172,7 +161,12 @@ export default async function router(schema: Schema, config: ConfigStateless) {
                 default: false,
                 description: 'Is the Device a simulated data source',
             }),
-            external_id: Type.Optional(CoreEntityExternalIdInput),
+            stale: Type.Optional(Type.Union([Type.Null(), Type.Integer({
+                minimum: 1,
+            })], {
+                description: 'Seconds after its last update the Device stops being broadcast to TAK clients - null never expires',
+            })),
+            external_id: Type.Optional(CoreEntityExternalId),
             remarks: Type.String({
                 default: '',
             }),
@@ -188,26 +182,22 @@ export default async function router(schema: Schema, config: ConfigStateless) {
                 default: {},
                 description: 'Point styling for the Device',
             }),
-            channels: Type.Array(Type.Integer({ minimum: 0 }), {
+            channels: Type.Optional(Type.Array(Type.Integer({ minimum: 0 }), {
                 uniqueItems: true,
-                default: [],
-                description: 'TAK Server Channels to share the Device with',
-            }),
+                minItems: 1,
+                description: 'TAK Server Channels to share the Device with - required for users, a Connection or Layer token may omit it to share the Device with the Channels of its Connection',
+            })),
         }),
         res: CoreDeviceResponse,
     }, async (req, res) => {
         try {
-            const auth = await Auth.is_auth(config, req, {
-                scope: 'device:create',
-                resources: [
-                    { access: AuthResourceAccess.CONNECTION },
-                    { access: AuthResourceAccess.LAYER },
-                ],
-            });
+            const auth = await Auth.is_auth(config, req);
 
-            const { channels, external_id, ...body } = req.body;
+            const { channels: requested, external_id, ...body } = req.body;
 
             const connection = auth instanceof AuthResource ? await deviceControl.resourceConnection(auth) : null;
+
+            const channels = await deviceControl.createChannels(connection, requested);
 
             const id = await config.pg.transaction(async (tx) => {
                 const id = await config.models.CoreDevice.generateDevice({
@@ -218,10 +208,12 @@ export default async function router(schema: Schema, config: ConfigStateless) {
 
                 await setChannels(tx, id, channels);
 
-                if (external_id !== undefined) await setExternalId(tx, { id, kind: LayerMapping_Destination.COREDEVICE, connection }, toExternalId(external_id));
+                if (external_id !== undefined) await setExternalId(tx, { id, kind: LayerMapping_Destination.COREDEVICE, connection }, external_id);
 
                 return id;
             }).catch(uniqueViolation('external_id is already used by another Device of the Connection'));
+
+            notifyCoreDevice(config, id);
 
             res.json(await config.models.CoreDevice.augmented_from(id));
         } catch (err) {
@@ -253,7 +245,10 @@ export default async function router(schema: Schema, config: ConfigStateless) {
                 maximum: 100,
             })])),
             simulated: Type.Optional(Type.Boolean()),
-            external_id: Type.Optional(CoreEntityExternalIdInput),
+            stale: Type.Optional(Type.Union([Type.Null(), Type.Integer({
+                minimum: 1,
+            })])),
+            external_id: Type.Optional(CoreEntityExternalId),
             remarks: Type.Optional(Type.String()),
             metadata: Type.Optional(Type.Record(Type.String(), Type.Unknown(), {
                 description: 'User defined key/value Device metadata - replaces the existing metadata object',
@@ -264,38 +259,39 @@ export default async function router(schema: Schema, config: ConfigStateless) {
             style: Type.Optional(Type.Object(CoreEntityStyle.properties, {
                 description: 'Point styling for the Device - replaces the existing style object',
             })),
-            channels: Type.Optional(Type.Array(Type.Integer({ minimum: 0 }), { uniqueItems: true })),
+            channels: Type.Optional(Type.Array(Type.Integer({ minimum: 0 }), {
+                uniqueItems: true,
+                minItems: 1,
+                description: 'TAK Server Channels to share the Device with - replaces the existing Channels, a Device must always be shared with at least one',
+            })),
         }),
         res: CoreDeviceResponse,
     }, async (req, res) => {
         try {
-            const auth = await Auth.is_auth(config, req, {
-                scope: 'device:update',
-                resources: [
-                    { access: AuthResourceAccess.CONNECTION },
-                    { access: AuthResourceAccess.LAYER },
-                ],
-            });
+            const auth = await Auth.is_auth(config, req);
 
             const connection = auth instanceof AuthResource ? await deviceControl.resourceConnection(auth) : null;
 
             const device = await config.models.CoreDevice.augmented_from(req.params.device);
 
-            if (!deviceControl.isDeviceCreator(auth, device, connection)) {
+            if (!deviceControl.isCreator(auth, device, connection)) {
                 throw new Err(403, null, 'Only the Device creator can modify this Device');
             }
 
-            const { channels, external_id, ...body } = req.body;
+            const { channels: requested, external_id, ...body } = req.body;
 
             if (Object.keys(body).length > 0 || external_id !== undefined) {
                 await config.pg.transaction(async (tx) => {
                     await config.models.CoreDevice.commitDevice(req.params.device, body, tx);
 
-                    if (external_id !== undefined) await setExternalId(tx, { id: device.id, kind: LayerMapping_Destination.COREDEVICE, connection: device.connection }, toExternalId(external_id));
+                    if (external_id !== undefined) await setExternalId(tx, { id: device.id, kind: LayerMapping_Destination.COREDEVICE, connection: device.connection }, external_id);
                 }).catch(uniqueViolation('external_id is already used by another Device of the Connection'));
             }
 
+            const channels = await deviceControl.fillChannels(device, requested);
             if (channels !== undefined) await setChannels(config.pg, req.params.device, channels);
+
+            notifyCoreDevice(config, req.params.device);
 
             res.json(await config.models.CoreDevice.augmented_from(req.params.device));
         } catch (err) {
@@ -313,13 +309,16 @@ export default async function router(schema: Schema, config: ConfigStateless) {
             }),
         }),
         res: StandardResponse,
+        security: Auth.security('device:delete', { connection: true }),
     }, async (req, res) => {
         try {
-            const user = await Auth.as_user(config, req);
+            const auth = await Auth.is_auth(config, req);
+
+            const connection = auth instanceof AuthResource ? await deviceControl.resourceConnection(auth) : null;
 
             const device = await config.models.CoreDevice.augmented_from(req.params.device);
 
-            if (!user.is_admin() && device.username !== user.email) {
+            if (!deviceControl.isCreator(auth, device, connection)) {
                 throw new Err(403, null, 'Only the Device creator can delete this Device');
             }
 

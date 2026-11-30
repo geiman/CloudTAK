@@ -57,6 +57,9 @@ export default {
                     Key: 'idle_timeout.timeout_seconds',
                     Value: 4000
                 },{
+                    Key: 'routing.http.drop_invalid_header_fields.enabled',
+                    Value: true
+                },{
                     Key: 'connection_logs.s3.enabled',
                     Value: true
                 },{
@@ -116,7 +119,8 @@ export default {
                 }],
                 LoadBalancerArn: cf.ref('ELB'),
                 Port: 443,
-                Protocol: 'HTTPS'
+                Protocol: 'HTTPS',
+                SslPolicy: 'ELBSecurityPolicy-TLS13-1-2-2021-06'
             }
         },
         HttpListener: {
@@ -283,9 +287,26 @@ export default {
                                 'iam:PassRole'
                             ],
                             Resource: [
-                                cf.join(['arn:', cf.partition, ':iam::', cf.accountId, ':role/', cf.stackName]),
+                                cf.join(['arn:', cf.partition, ':iam::', cf.accountId, ':role/', cf.stackName])
+                            ],
+                            Condition: {
+                                StringEquals: {
+                                    'iam:PassedToService': 'lambda.amazonaws.com'
+                                }
+                            }
+                        },{
+                            Effect: 'Allow',
+                            Action: [
+                                'iam:PassRole'
+                            ],
+                            Resource: [
                                 cf.join(['arn:', cf.partition, ':iam::', cf.accountId, ':role/tak-cloudtak-webhooks-', cf.ref('Environment')])
-                            ]
+                            ],
+                            Condition: {
+                                StringEquals: {
+                                    'iam:PassedToService': 'apigateway.amazonaws.com'
+                                }
+                            }
                         },{
                             Effect: 'Allow',
                             Action: [
@@ -321,7 +342,6 @@ export default {
                         },{
                             Effect: 'Allow',
                             Action: [
-                                'cloudwatch:PutMetricData',
                                 'cloudwatch:GetMetricData'
                             ],
                             Resource: [
@@ -397,9 +417,20 @@ export default {
                             Action: [
                                 'lambda:CreateEventSourceMapping',
                                 'lambda:UpdateEventSourceMapping',
-                                'lambda:GetEventSourceMapping',
-                                'lambda:DeleteEventSourceMapping',
-                                'logs:GetLogEvents'
+                                'lambda:DeleteEventSourceMapping'
+                            ],
+                            Resource: [
+                                '*'
+                            ],
+                            Condition: {
+                                ArnLike: {
+                                    'lambda:FunctionArn': cf.join(['arn:', cf.partition, ':lambda:', cf.region, ':', cf.accountId, ':function:', cf.stackName, '-layer-*'])
+                                }
+                            }
+                        },{
+                            Effect: 'Allow',
+                            Action: [
+                                'lambda:GetEventSourceMapping'
                             ],
                             Resource: [
                                 '*'
@@ -434,6 +465,20 @@ export default {
                                 'logs:DescribeLogStreams'
                             ],
                             Resource: [cf.join(['arn:', cf.partition, ':logs:*:*:*'])]
+                        },{
+                            Effect: 'Allow',
+                            Action: [
+                                'secretsmanager:GetSecretValue'
+                            ],
+                            Resource: [
+                                cf.join(['arn:', cf.partition, ':secretsmanager:', cf.region, ':', cf.accountId, ':secret:', cf.stackName, '/*'])
+                            ]
+                        },{
+                            Effect: 'Allow',
+                            Action: [
+                                'kms:Decrypt'
+                            ],
+                            Resource: [cf.getAtt('KMS', 'Arn')]
                         }]
                     }
                 }],
@@ -470,8 +515,6 @@ export default {
                             Value: cf.join([
                                 'postgresql://',
                                 cf.sub('{{resolve:secretsmanager:${AWS::StackName}/rds/secret:SecretString:username:AWSCURRENT}}'),
-                                ':',
-                                cf.sub('{{resolve:secretsmanager:${AWS::StackName}/rds/secret:SecretString:password:AWSCURRENT}}'),
                                 '@',
                                 cf.getAtt('DBCluster', 'Endpoint.Address'),
                                 ':5432/tak_ps_etl?sslmode=require'
@@ -493,8 +536,11 @@ export default {
                         { Name: 'SubnetPrivateB', Value: cf.importValue(cf.join(['tak-vpc-', cf.ref('Environment'), '-subnet-private-b'])) },
                         { Name: 'ETLSecurityGroup', Value: cf.ref('ETLSecurityGroup') },
                         { Name: 'NatPublicIPA', Value: cf.importValue(cf.join(['tak-vpc-', cf.ref('Environment'), '-nat-ip-a'])) },
-                        { Name: 'NatPublicIPB', Value: cf.importValue(cf.join(['tak-vpc-', cf.ref('Environment'), '-nat-ip-b'])) },
-                        { Name: 'CLOUDTAK_Config_geofence_password', Value: cf.sub('{{resolve:secretsmanager:${AWS::StackName}/api/geofence}}') }
+                        { Name: 'NatPublicIPB', Value: cf.importValue(cf.join(['tak-vpc-', cf.ref('Environment'), '-nat-ip-b'])) }
+                    ],
+                    Secrets: [
+                        { Name: 'PGPASSWORD', ValueFrom: cf.join([cf.ref('DBMasterSecret'), ':password::']) },
+                        { Name: 'CLOUDTAK_Config_geofence_password', ValueFrom: cf.ref('GeofenceSecret') }
                     ],
                     RestartPolicy: {
                         Enabled: true,
@@ -616,6 +662,7 @@ export default {
                             Effect: 'Allow',
                             Action: [
                                 'sqs:SendMessage',
+                                'sqs:ReceiveMessage',
                                 'sqs:ChangeMessageVisibility',
                                 'sqs:DeleteMessage',
                                 'sqs:GetQueueUrl',
@@ -628,7 +675,6 @@ export default {
                     }
                 }],
                 ManagedPolicyArns: [
-                    cf.join(['arn:', cf.partition, ':iam::aws:policy/service-role/AWSLambdaSQSQueueExecutionRole']),
                     cf.join(['arn:', cf.partition, ':iam::aws:policy/service-role/AWSLambdaBasicExecutionRole']),
                     cf.join(['arn:', cf.partition, ':iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole'])
                 ]

@@ -1,17 +1,17 @@
 import Err from '@openaddresses/batch-error';
 import Modeler, { GenericList, GenericListInput, GenericIterInput } from '@openaddresses/batch-generic';
 import { Static } from '@sinclair/typebox';
-import { CoreEntityResponse, GeoJSONFeatureGeometryPoint } from '../types.js';
+import { CoreEventResponse, GeoJSONFeatureGeometryPoint } from '../types.js';
 import { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
-import { CoreEntity, CoreEntityEvent, CoreEntityChannel, CoreEntityExternal } from '../schema.js';
+import { CoreEntity, CoreEntityEvent, CoreEntityDevice, CoreEntityChannel, CoreEntityExternal } from '../schema.js';
 import { LayerMapping_Destination } from '../enums.js';
 import type { PgInsertValue } from 'drizzle-orm/pg-core';
 import { SQL, is, sql, eq, and, asc, desc, getTableColumns } from 'drizzle-orm';
 
 /** kind is internal - keep it out of payloads */
 export const EntityColumns = Object.fromEntries(
-    Object.entries(getTableColumns(CoreEntity)).filter(([name]) => name !== 'kind'),
-) as Omit<ReturnType<typeof getTableColumns<typeof CoreEntity>>, 'kind'>;
+    Object.entries(getTableColumns(CoreEntity)).filter(([name]) => name !== 'kind' && name !== 'stale'),
+) as Omit<ReturnType<typeof getTableColumns<typeof CoreEntity>>, 'kind' | 'stale'>;
 
 /** Event side table columns - the shared primary key is already selected from core_entity */
 const EventColumns = Object.fromEntries(
@@ -19,6 +19,11 @@ const EventColumns = Object.fromEntries(
 ) as Omit<ReturnType<typeof getTableColumns<typeof CoreEntityEvent>>, 'id'>;
 
 const EVENT_KEYS = new Set(Object.keys(EventColumns));
+
+/** Device side table columns - the shared primary key is already selected from core_entity */
+export const DeviceColumns = Object.fromEntries(
+    Object.entries(getTableColumns(CoreEntityDevice)).filter(([name]) => name !== 'id'),
+) as Omit<ReturnType<typeof getTableColumns<typeof CoreEntityDevice>>, 'id'>;
 
 export type WithSQL<T> = { [K in keyof T]: T[K] | SQL };
 
@@ -56,16 +61,6 @@ export function sharedWith(channels: number[]): SQL {
 export const DEFAULT_EXTERNAL_SYSTEM = 'default';
 
 export type ExternalId = { system: string; value: string };
-
-/** A request external ID - the deprecated bare string form is the value under the default system */
-export function toExternalId(input: ExternalId | string): ExternalId {
-    return typeof input === 'string' ? { system: DEFAULT_EXTERNAL_SYSTEM, value: input } : input;
-}
-
-/** The deprecated external_id response field - the value under the default system */
-export function legacyExternalId(ids: Record<string, string>): string {
-    return ids[DEFAULT_EXTERNAL_SYSTEM] ?? '';
-}
 
 /** External IDs of every Entity as a JSON object keyed by system - correlated against core_entity.id */
 export const EXTERNAL_IDS = sql`COALESCE((
@@ -167,6 +162,27 @@ const BOARDS = sql`COALESCE((
 /** An Event is active until its ended time - a future ended keeps it active until then */
 export const ACTIVE = sql<boolean>`(${CoreEntityEvent.ended} IS NULL OR ${CoreEntityEvent.ended} > Now())`;
 
+/** Seconds until an Entity stops being broadcast - NULL for an Entity that never expires */
+export const REMAINING = sql<number | null>`EXTRACT(EPOCH FROM (${CoreEntity.updated} + ${CoreEntity.stale} * INTERVAL '1 second' - Now()))::FLOAT8`;
+
+/** An Entity is live until its stale seconds have passed since its last update */
+export const LIVE = sql<boolean>`(${CoreEntity.stale} IS NULL OR ${CoreEntity.updated} + ${CoreEntity.stale} * INTERVAL '1 second' > Now())`;
+
+/** An Entity is broadcast as CoT when it is located & live - a Device, or an Event that is still active */
+export const BROADCAST = sql<boolean>`(${CoreEntity.geometry} IS NOT NULL AND ${LIVE} AND (${CoreEntity.kind} = ${LayerMapping_Destination.COREDEVICE} OR ${ACTIVE}))`;
+
+type BroadcastEntity = Omit<typeof CoreEntity.$inferSelect, 'kind' | 'geometry' | 'stale'> & {
+    remaining: number | null;
+    geometry: Static<typeof GeoJSONFeatureGeometryPoint>;
+    channels: number[];
+    external_ids: Record<string, string>;
+};
+
+/** A located Entity with the columns of its kind's side table - `kind` says which */
+export type CoreEntityBroadcast
+    = (BroadcastEntity & { kind: LayerMapping_Destination.COREEVENT } & Omit<typeof CoreEntityEvent.$inferSelect, 'id'>)
+        | (BroadcastEntity & { kind: LayerMapping_Destination.COREDEVICE } & Omit<typeof CoreEntityDevice.$inferSelect, 'id'>);
+
 export default class CoreEntityModel extends Modeler<typeof CoreEntity> {
     constructor(
         pool: PostgresJsDatabase<Record<string, unknown>>,
@@ -179,7 +195,7 @@ export default class CoreEntityModel extends Modeler<typeof CoreEntity> {
         const { entity, event } = splitEvent(values);
 
         const [row] = await tx.insert(CoreEntity)
-            .values({ ...entity, kind: LayerMapping_Destination.COREENTITY } as PgInsertValue<typeof CoreEntity>)
+            .values({ ...entity, kind: LayerMapping_Destination.COREEVENT } as PgInsertValue<typeof CoreEntity>)
             .returning({ id: CoreEntity.id });
 
         await tx.insert(CoreEntityEvent).values({ ...event, id: row.id });
@@ -205,7 +221,37 @@ export default class CoreEntityModel extends Modeler<typeof CoreEntity> {
         }
     }
 
-    async augmented_from(id: unknown | SQL<unknown>): Promise<Static<typeof CoreEntityResponse>> {
+    /** The kind and sharing columns of an Entity of any kind - enough for access control */
+    async shared_from(id: string): Promise<{
+        id: string;
+        kind: LayerMapping_Destination;
+        username: string | null;
+        connection: number | null;
+        editable: boolean;
+        channels: number[];
+    }> {
+        const SubTable = channelsSubquery(this.pool);
+
+        const pgres = await this.pool
+            .select({
+                id: CoreEntity.id,
+                kind: CoreEntity.kind,
+                username: CoreEntity.username,
+                connection: CoreEntity.connection,
+                editable: CoreEntity.editable,
+                channels: sql`COALESCE(${SubTable.channels}, '[]'::JSON)`.as('channels'),
+            })
+            .from(CoreEntity)
+            .leftJoin(SubTable, eq(CoreEntity.id, SubTable.entity))
+            .where(eq(CoreEntity.id, id))
+            .limit(1);
+
+        if (pgres.length !== 1) throw new Err(404, null, `Item Not Found`);
+
+        return { ...pgres[0], channels: pgres[0].channels as number[] };
+    }
+
+    async augmented_from(id: unknown): Promise<Static<typeof CoreEventResponse>> {
         const SubTable = channelsSubquery(this.pool);
 
         const pgres = await this.pool
@@ -227,16 +273,15 @@ export default class CoreEntityModel extends Modeler<typeof CoreEntity> {
         return {
             ...pgres[0].event,
             active: pgres[0].active,
-            external_id: legacyExternalId(pgres[0].external_ids as Record<string, string>),
             external_ids: pgres[0].external_ids as Record<string, string>,
             geometry: pgres[0].event.geometry as Static<typeof GeoJSONFeatureGeometryPoint>,
             channels: pgres[0].channels as number[],
-            boards: pgres[0].boards as Static<typeof CoreEntityResponse>['boards'],
+            boards: pgres[0].boards as Static<typeof CoreEventResponse>['boards'],
         };
     }
 
     /** Iterating variant of augmented_list */
-    async* augmented_iter(query: GenericIterInput & { boards?: boolean } = {}): AsyncGenerator<Static<typeof CoreEntityResponse>> {
+    async* augmented_iter(query: GenericIterInput & { boards?: boolean } = {}): AsyncGenerator<Static<typeof CoreEventResponse>> {
         const pagesize = query.pagesize || 100;
         let page = 0;
         let pgres;
@@ -262,7 +307,7 @@ export default class CoreEntityModel extends Modeler<typeof CoreEntity> {
      * `boards` is a correlated subquery run once per returned row - callers
      * that never surface it (ie the Event => CoT broadcast loop) opt out
      */
-    async augmented_list(query: GenericListInput & { boards?: boolean } = {}): Promise<GenericList<Static<typeof CoreEntityResponse>>> {
+    async augmented_list(query: GenericListInput & { boards?: boolean } = {}): Promise<GenericList<Static<typeof CoreEventResponse>>> {
         const order = query.order && query.order === 'desc' ? desc : asc;
         const orderBy = order(query.sort ? this.key(query.sort) : this.requiredPrimaryKey());
 
@@ -294,14 +339,66 @@ export default class CoreEntityModel extends Modeler<typeof CoreEntity> {
                     return {
                         ...t.event,
                         active: t.active,
-                        external_id: legacyExternalId(t.external_ids as Record<string, string>),
                         external_ids: t.external_ids as Record<string, string>,
                         geometry: t.event.geometry as Static<typeof GeoJSONFeatureGeometryPoint>,
                         channels: t.channels as number[],
-                        boards: t.boards as Static<typeof CoreEntityResponse>['boards'],
+                        boards: t.boards as Static<typeof CoreEventResponse>['boards'],
                     };
                 }),
             };
         }
+    }
+
+    /**
+     * Stream every Entity to broadcast as CoT regardless of kind - both side
+     * tables are joined and the row's kind picks which one populated it
+     */
+    async* broadcast_iter(opts: { id?: string; pagesize?: number } = {}): AsyncGenerator<CoreEntityBroadcast> {
+        const pagesize = opts.pagesize || 100;
+        const SubTable = channelsSubquery(this.pool);
+        const where = opts.id ? and(BROADCAST, eq(CoreEntity.id, opts.id)) : BROADCAST;
+
+        let page = 0;
+        let pgres;
+
+        do {
+            pgres = await this.pool
+                .select({
+                    entity: { ...EntityColumns, kind: CoreEntity.kind },
+                    event: EventColumns,
+                    device: DeviceColumns,
+                    remaining: REMAINING.as('remaining'),
+                    external_ids: EXTERNAL_IDS.as('external_ids'),
+                    channels: sql`COALESCE(${SubTable.channels}, '[]'::JSON)`.as('channels'),
+                })
+                .from(CoreEntity)
+                .leftJoin(CoreEntityEvent, eq(CoreEntity.id, CoreEntityEvent.id))
+                .leftJoin(CoreEntityDevice, eq(CoreEntity.id, CoreEntityDevice.id))
+                .leftJoin(SubTable, eq(CoreEntity.id, SubTable.entity))
+                .where(where)
+                .orderBy(asc(CoreEntity.id))
+                .limit(pagesize)
+                .offset(page * pagesize);
+
+            for (const row of pgres) {
+                const { kind, ...entity } = row.entity;
+
+                const base = {
+                    ...entity,
+                    remaining: row.remaining,
+                    geometry: entity.geometry as Static<typeof GeoJSONFeatureGeometryPoint>,
+                    channels: row.channels as number[],
+                    external_ids: row.external_ids as Record<string, string>,
+                };
+
+                if (kind === LayerMapping_Destination.COREDEVICE && row.device) {
+                    yield { ...base, ...row.device, kind: LayerMapping_Destination.COREDEVICE };
+                } else if (kind === LayerMapping_Destination.COREEVENT && row.event) {
+                    yield { ...base, ...row.event, kind: LayerMapping_Destination.COREEVENT };
+                }
+            }
+
+            page++;
+        } while (pgres.length === pagesize);
     }
 }

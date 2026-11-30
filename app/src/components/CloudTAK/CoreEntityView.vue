@@ -9,15 +9,8 @@
             v-if='event'
             #header
         >
-            <div class='flex-shrink-0'>
-                <FeatureIcon
-                    :key='event.type'
-                    :size='32'
-                    :feature='iconFeature'
-                />
-            </div>
             <div
-                class='flex-grow-1 mx-2'
+                class='flex-grow-1 me-2'
                 style='min-width: 0'
             >
                 <CopyField
@@ -30,56 +23,11 @@
             </div>
         </template>
 
-        <template #buttons>
+        <template
+            v-if='embedded'
+            #buttons
+        >
             <TablerIconButton
-                v-if='event && hasMap'
-                title='Zoom To'
-                @click='flyTo'
-            >
-                <IconZoomPan
-                    :size='28'
-                    stroke='1'
-                />
-            </TablerIconButton>
-
-            <TablerIconButton
-                v-if='event && is_editable && hasMap'
-                title='Move Marker'
-                @click='editGeometry'
-            >
-                <IconPencil
-                    :size='28'
-                    stroke='1'
-                />
-            </TablerIconButton>
-
-            <!-- Only the creator can change who is allowed to edit -->
-            <TablerIconButton
-                v-if='event && is_creator'
-                :title='event.editable ? "Disable Editing by Others" : "Allow Editing by Others"'
-                @click='patch({ editable: !event.editable })'
-            >
-                <IconLockOpen
-                    v-if='event.editable'
-                    :size='28'
-                    stroke='1'
-                />
-                <IconLock
-                    v-else
-                    :size='28'
-                    stroke='1'
-                />
-            </TablerIconButton>
-
-            <TablerDelete
-                v-if='event && is_creator'
-                displaytype='icon'
-                :size='28'
-                @delete='deleteEvent'
-            />
-
-            <TablerIconButton
-                v-if='embedded'
                 title='Close'
                 @click='emit("close")'
             >
@@ -105,12 +53,81 @@
             class='d-flex flex-column h-100'
             style='min-height: 0;'
         >
-            <PropertyCoreEntityStatus
-                :active='event.active'
-                :priority='event.priority'
-                :edit='is_editable'
-                @update:active='patch({ active: $event })'
-            />
+            <div class='entity-actions d-flex align-items-center flex-nowrap px-2 py-1 border-bottom cloudtak-header flex-shrink-0'>
+                <PropertyCoreEntityStatus
+                    class='ps-1 me-1 flex-shrink-1'
+                    style='min-width: 0; overflow: hidden;'
+                    :started='event.started'
+                    :ended='event.ended'
+                    :priority='event.priority'
+                />
+
+                <TablerIconButton
+                    v-if='hasMap'
+                    title='Zoom To'
+                    @click='flyTo'
+                >
+                    <IconZoomPan
+                        :size='actionIconSize'
+                        stroke='1'
+                    />
+                </TablerIconButton>
+
+                <TablerIconButton
+                    v-if='is_editable && hasMap'
+                    title='Move Marker'
+                    @click='editGeometry'
+                >
+                    <IconPencil
+                        :size='actionIconSize'
+                        stroke='1'
+                    />
+                </TablerIconButton>
+
+                <TablerIconButton
+                    v-if='is_editable'
+                    :title='event.active ? "End" : "Reactivate"'
+                    @click='patch({ active: !event.active })'
+                >
+                    <IconPlayerStop
+                        v-if='event.active'
+                        :size='actionIconSize'
+                        stroke='1'
+                    />
+                    <IconPlayerPlay
+                        v-else
+                        :size='actionIconSize'
+                        stroke='1'
+                    />
+                </TablerIconButton>
+
+                <div class='ms-auto d-flex align-items-center flex-nowrap'>
+                    <!-- Only the creator can change who is allowed to edit -->
+                    <TablerIconButton
+                        v-if='is_creator'
+                        :title='event.editable ? "Disable Editing by Others" : "Allow Editing by Others"'
+                        @click='patch({ editable: !event.editable })'
+                    >
+                        <IconLockOpen
+                            v-if='event.editable'
+                            :size='actionIconSize'
+                            stroke='1'
+                        />
+                        <IconLock
+                            v-else
+                            :size='actionIconSize'
+                            stroke='1'
+                        />
+                    </TablerIconButton>
+
+                    <TablerDelete
+                        v-if='is_creator'
+                        displaytype='icon'
+                        :size='actionIconSize'
+                        @delete='deleteEvent'
+                    />
+                </div>
+            </div>
 
             <div
                 v-if='saveError'
@@ -123,17 +140,46 @@
                 />
             </div>
 
+            <PropertyTabs
+                v-model='tab'
+                :tabs='tabs'
+                class='flex-shrink-0 pt-2'
+            />
+
             <div
                 class='overflow-auto overflow-x-hidden flex-grow-1'
                 style='min-height: 0;'
             >
-                <div class='pt-1'>
+                <div
+                    v-show='tab === "timeline"'
+                    class='h-100'
+                >
+                    <PropertyCoreEntityTimeline
+                        :entity='event.id'
+                        :edit='is_editable'
+                        @change='timelineChanged'
+                    />
+                </div>
+
+                <div
+                    v-show='tab === "details"'
+                    class='pt-1'
+                >
                     <div class='px-2 pb-2'>
-                        <PropertyType
-                            :key='event.id'
+                        <AppearanceRow
+                            :properties='entityAppearance(event)'
+                            :geometry='event.geometry'
+                            :edit='is_editable && !embedded'
+                            @click='router.push(`/event/${event.id}/appearance`)'
+                        />
+                    </div>
+
+                    <div class='px-2 pb-2'>
+                        <PropertyCoreEntityLatestActivity
+                            :entry='latest'
+                            :total='timelineTotal'
                             :edit='is_editable'
-                            :model-value='event.type'
-                            @update:model-value='patch({ type: String($event) })'
+                            @open='tab = "timeline"'
                         />
                     </div>
 
@@ -188,27 +234,13 @@
                             v-text='event.username'
                         />
                     </PropertyFactRow>
-                </div>
 
-                <div class='px-2 pt-2'>
-                    <label class='subheader user-select-none'>Remarks</label>
-                    <CopyField
+                    <PropertyRemarks
                         :model-value='event.remarks'
-                        :rows='10'
-                        :markdown='true'
                         :edit='is_editable'
-                        :hover='is_editable'
-                        @submit='patch({ remarks: String($event) })'
+                        @submit='patch({ remarks: $event })'
                     />
-                </div>
 
-                <PropertyTabs
-                    v-model='tab'
-                    :tabs='tabs'
-                    class='mt-2'
-                />
-
-                <div v-show='tab === "details"'>
                     <PropertyCoreEntityLinks
                         :model-value='event.links'
                         :edit='is_editable'
@@ -222,14 +254,6 @@
                         :remarks='event.remarks'
                         :channels='event.channels'
                         @update:model-value='patch({ missions: $event })'
-                    />
-
-                    <!-- PropertyStyle has no read-only mode so hide it for non-editors -->
-                    <PropertyStyle
-                        v-if='is_editable'
-                        geometry='Point'
-                        :model-value='styleProperties'
-                        @update:model-value='updateStyle($event)'
                     />
 
                     <PropertyCoreEntityExternalId
@@ -269,6 +293,7 @@
                         :channels='event.channels'
                         :edit='is_editable'
                         @add='completeForm($event)'
+                        @edit='editResponse($event)'
                     />
                 </div>
             </div>
@@ -286,6 +311,7 @@
             :event-name='event.name'
             :forms='formWizard.forms'
             :title='formWizard.title'
+            :response='formWizard.response'
             @complete='completeFormWizard'
             @close='formWizard = undefined; formsRefresh += 1'
         />
@@ -308,17 +334,21 @@ import {
     IconPencil,
     IconZoomPan,
     IconCircleX,
+    IconPlayerStop,
+    IconPlayerPlay,
+    IconForms,
+    IconClockEdit,
+    IconAffiliate,
+    IconUserCheck,
+    IconListDetails,
 } from '@tabler/icons-vue';
-import Type2525 from '@tak-ps/node-cot/2525';
 import MenuTemplate from './util/MenuTemplate.vue';
-import FeatureIcon from './util/FeatureIcon.vue';
 import CopyField from './util/CopyField.vue';
 import Coordinate from './util/Coordinate.vue';
 import PropertyFactRow from './util/PropertyFactRow.vue';
 import PropertyTabs, { type PropertyTab } from './util/PropertyTabs.vue';
-import PropertyType from './Property/PropertyType.vue';
-import PropertyStyle from './Property/PropertyStyle.vue';
-import PropertyCoreEntityStatus from './Property/PropertyCoreEntityStatus.vue';
+import AppearanceRow from './Appearance/AppearanceRow.vue';
+import PropertyRemarks from './Property/PropertyRemarks.vue';
 import PropertyCoreEntityPriority from './Property/PropertyCoreEntityPriority.vue';
 import PropertyCoreEntityDuration from './Property/PropertyCoreEntityDuration.vue';
 import PropertyCoreEntityExternalId from './Property/PropertyCoreEntityExternalId.vue';
@@ -329,13 +359,18 @@ import PropertyCoreEntityAssignments from './Property/PropertyCoreEntityAssignme
 import PropertyCoreEntityMetadata from './Property/PropertyCoreEntityMetadata.vue';
 import PropertyCoreEntityMission from './Property/PropertyCoreEntityMission.vue';
 import PropertyCoreEntityTimes from './Property/PropertyCoreEntityTimes.vue';
+import PropertyCoreEntityStatus from './Property/PropertyCoreEntityStatus.vue';
+import PropertyCoreEntityTimeline from './Property/PropertyCoreEntityTimeline.vue';
+import PropertyCoreEntityLatestActivity from './Property/PropertyCoreEntityLatestActivity.vue';
 import FormWizard from './util/FormWizard.vue';
-import type { CoreForm, CoreEntity, CoreEntityStyle, CoreEntityBoardSummary } from '../../types.ts';
+import type { CoreForm, CoreEntity, CoreEntityBoardSummary, CoreEntityFormResponse, CoreEntityTimelineEntry } from '../../types.ts';
 import { server } from '../../std.ts';
 import { db, liveQuery } from '../../database.ts';
 import { missingRequiredForms } from '../../utils/column-forms.ts';
 import { useMapStore } from '../../stores/map.ts';
-import ProfileConfig from '../../base/profile.ts';
+import { useEntityAccess } from '../../utils/entity-access.ts';
+import { useRouteTab } from '../../utils/route-tab.ts';
+import { entityMarkerProperties, entityAppearance } from '../../utils/core-entity.ts';
 
 // When an eventId prop is provided the view runs embedded (the Event Board
 // modal) - the Event comes from the prop instead of the route and map
@@ -355,6 +390,7 @@ const mapStore = useMapStore();
 const embedded = computed(() => props.eventId !== undefined);
 const eventKey = computed(() => props.eventId ?? String(route.params.event || ''));
 const hasMap = computed(() => !!mapStore._map);
+const actionIconSize = 28;
 
 const event = ref<CoreEntity | undefined>();
 const loading = ref(true);
@@ -373,83 +409,35 @@ const formWizard = ref<{
     forms: Array<CoreForm>;
     column?: string;
     title?: string;
+    response?: { id: string; response: Record<string, unknown> };
 } | undefined>();
 
 /** Bumped when the wizard submits Responses so the Forms section re-fetches */
 const formsRefresh = ref(0);
 
-const tab = ref('details');
+/** Newest Timeline entry & total - the Latest Activity row and the tab badge */
+const latest = ref<CoreEntityTimelineEntry | undefined>();
+const timelineTotal = ref(0);
 
-const tabs: Array<PropertyTab> = [
-    { value: 'details', label: 'Details' },
-    { value: 'channels', label: 'Channels' },
-    { value: 'assignments', label: 'Assignments' },
-    { value: 'forms', label: 'Forms' },
-];
+const tabs = computed<Array<PropertyTab>>(() => [
+    { value: 'details', label: 'Details', icon: IconListDetails },
+    { value: 'timeline', label: 'Timeline', icon: IconClockEdit, count: timelineTotal.value },
+    { value: 'channels', label: 'Channels', icon: IconAffiliate },
+    { value: 'assignments', label: 'Assignments', icon: IconUserCheck },
+    { value: 'forms', label: 'Forms', icon: IconForms },
+]);
 
-const profile = ref<{ username?: string, system_admin?: boolean }>({});
-
-const is_creator = computed(() => {
-    if (!event.value) return false;
-    return !!profile.value.system_admin
-        || (!!event.value.username && event.value.username === profile.value.username);
+const tab = useRouteTab({
+    base: () => `/event/${eventKey.value}`,
+    tabs: () => tabs.value.map((t) => t.value),
+    fallback: 'details',
+    embedded: () => embedded.value,
 });
 
-// The Event creator can always edit - everyone else only while the creator
-// leaves the editable flag set
-const is_editable = computed(() => {
-    if (!event.value) return false;
-    return is_creator.value || event.value.editable;
-});
-
-// The header icon isn't a CoT - FeatureIcon derives the MIL-STD symbol from the
-// type the same way it does for one
-const iconFeature = computed(() => {
-    if (!event.value) return { properties: {}, geometry: { type: 'Point' } };
-
-    return {
-        properties: {
-            type: event.value.type,
-            icon: event.value.style.icon,
-            'marker-color': event.value.style['marker-color'],
-        },
-        geometry: event.value.geometry,
-    };
-});
-
-const styleProperties = computed(() => {
-    if (!event.value) return {};
-
-    // PropertyStyle falls back to the type when an icon is cleared
-    return { ...event.value.style, type: event.value.type };
-});
+const { is_creator, is_editable, load: loadAccess } = useEntityAccess(event);
 
 onMounted(async () => {
-    const [username, systemAdmin] = await Promise.all([
-        ProfileConfig.get('username'),
-        ProfileConfig.get('system_admin'),
-    ]);
-
-    profile.value = {
-        username: username?.value as string | undefined,
-        system_admin: systemAdmin?.value as boolean | undefined,
-    };
-
-    // Standalone pages (Event Board) have no locally synced Profile - fall
-    // back to the API so creator/editable checks still work there
-    if (!profile.value.username) {
-        try {
-            const fetched = await ProfileConfig.fetch();
-
-            profile.value = {
-                username: fetched.username,
-                system_admin: fetched.system_admin,
-            };
-        } catch (err) {
-            console.error('Failed to fetch Profile', err);
-        }
-    }
-
+    await loadAccess();
     await fetchEvent();
     watchCot();
 });
@@ -471,11 +459,44 @@ async function fetchEvent(): Promise<void> {
 
     try {
         event.value = await loadEvent();
+        await loadLatest();
     } catch (err) {
         error.value = err instanceof Error ? err : new Error(String(err));
     }
 
     loading.value = false;
+}
+
+/** The newest Timeline entry - a failure here leaves the Event up without the Latest Activity row */
+async function loadLatest(): Promise<void> {
+    if (!event.value) return;
+
+    try {
+        const res = await server.GET('/api/core/entity/{:entity}/timeline', {
+            params: {
+                path: { ':entity': event.value.id },
+                query: {
+                    limit: 1,
+                    page: 0,
+                    order: 'desc',
+                    sort: 'occurred',
+                    filter: '',
+                }
+            }
+        });
+
+        if (res.error) throw new Error(res.error.message);
+
+        latest.value = res.data.items[0];
+        timelineTotal.value = res.data.total;
+    } catch (err) {
+        console.error('Failed to load the Timeline of Core Event', err);
+    }
+}
+
+function timelineChanged(total: number): void {
+    timelineTotal.value = total;
+    void loadLatest();
 }
 
 /** Reload server state in place - no loading flash, the current Event stays up on failure */
@@ -618,6 +639,14 @@ function completeForm(form: CoreForm): void {
     formWizard.value = { forms: [form], title: 'Complete Form' };
 }
 
+function editResponse(item: CoreEntityFormResponse): void {
+    formWizard.value = {
+        forms: [item.form],
+        title: 'Edit Response',
+        response: { id: item.id, response: item.response },
+    };
+}
+
 async function completeFormWizard(): Promise<void> {
     const pending = formWizard.value;
     formWizard.value = undefined;
@@ -635,50 +664,14 @@ async function completeFormWizard(): Promise<void> {
     }
 }
 
-/**
- * Mirror a saved change onto the Event's map marker so it updates
- * immediately rather than on the next Event CoT broadcast
- */
 async function syncMapFeature(): Promise<void> {
-    if (!event.value || !mapStore._worker) return;
+    if (!event.value || !mapStore.workerStarted) return;
 
     try {
         const cot = await mapStore.worker.db.get(event.value.id);
         if (!cot) return;
 
-        const properties = { ...cot.properties };
-
-        properties.type = event.value.type;
-        properties.callsign = event.value.name;
-        properties.remarks = event.value.remarks;
-
-        if (Type2525.isNumericSIDCConvertable(event.value.type)) {
-            properties.milicon = { id: event.value.type };
-        } else {
-            delete properties.milicon;
-        }
-
-        // The derived icon sticks once set - strip it so it re-derives from
-        // the new type unless the Event style pins an explicit icon
-        if (event.value.style.icon) {
-            properties.icon = event.value.style.icon;
-        } else {
-            delete properties.icon;
-        }
-
-        if (event.value.style['marker-color'] !== undefined) {
-            properties['marker-color'] = event.value.style['marker-color'];
-        } else {
-            delete properties['marker-color'];
-        }
-
-        if (event.value.style['marker-opacity'] !== undefined) {
-            properties['marker-opacity'] = event.value.style['marker-opacity'];
-        } else {
-            delete properties['marker-opacity'];
-        }
-
-        await cot.update({ properties });
+        await cot.update({ properties: entityMarkerProperties(cot.properties, event.value) });
     } catch (err) {
         console.error(`Failed to sync Event ${event.value.id} to its map feature:`, err);
     }
@@ -691,21 +684,6 @@ function updateCoordinates(coordinates: number[]): void {
             coordinates: coordinates.slice(0, 2)
         }
     });
-}
-
-function updateStyle(properties: Record<string, unknown>): void {
-    // PropertyStyle round trips the whole property object - only the keys the
-    // Event style supports can be submitted back to the API
-    const style: CoreEntityStyle = {};
-
-    if (typeof properties.icon === 'string') style.icon = properties.icon;
-    if (typeof properties['marker-color'] === 'string') style['marker-color'] = properties['marker-color'];
-
-    if (properties['marker-opacity'] !== undefined && !isNaN(Number(properties['marker-opacity']))) {
-        style['marker-opacity'] = Number(properties['marker-opacity']);
-    }
-
-    void patch({ style });
 }
 
 function flyTo(): void {
@@ -751,7 +729,7 @@ async function deleteEvent(): Promise<void> {
 
         // The Event is gone server side - drop its marker locally rather than
         // waiting for it to go stale on the map
-        if (mapStore._worker) {
+        if (mapStore.workerStarted) {
             try {
                 await mapStore.worker.db.remove(event.value.id, { skipNetwork: true });
             } catch (err) {
@@ -770,3 +748,9 @@ async function deleteEvent(): Promise<void> {
 }
 </script>
 
+
+<style scoped>
+.entity-actions :deep(svg) {
+    display: block;
+}
+</style>

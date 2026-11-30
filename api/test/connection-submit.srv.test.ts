@@ -19,6 +19,7 @@ flight.connection();
 
 const layerToken = 'etl.' + jwt.sign({ access: 'layer', id: 1, internal: true }, 'coe-wildland-fire');
 const otherLayerToken = 'etl.' + jwt.sign({ access: 'layer', id: 2, internal: true }, 'coe-wildland-fire');
+const apiLayerToken = 'etl.' + jwt.sign({ access: 'layer', id: 3, internal: true }, 'coe-wildland-fire');
 
 const externalIds = sql<Record<string, string>>`${EXTERNAL_IDS}`;
 
@@ -64,6 +65,16 @@ test('Setup: Create Layers', async () => {
             version: '1.0.0',
             connection: 2,
         });
+
+        // A 1.1 Task that talks to first-class APIs rather than submitting Features
+        await flight.config!.models.Layer.generate({
+            name: 'API Layer',
+            task: 1,
+            version: '1.1.0',
+            connection: 1,
+            schema: '1.1',
+            permissions: ['video:*'],
+        });
     } catch (err) {
         assert.ifError(err);
     }
@@ -94,6 +105,44 @@ test('POST: api/connection/1/submit - layer token from another connection', asyn
 
         assert.equal(res.status, 401);
         assert.equal(res.body.message, 'Layer does not belong to this Connection');
+    } catch (err) {
+        assert.ifError(err);
+    }
+});
+
+test('POST: api/connection/1/submit - a 1.1 Layer token needs feature:submit', async () => {
+    try {
+        const body = { type: 'FeatureCollection', schema: 'unit', features: [] };
+
+        const denied = await flight.fetch('/api/connection/1/submit', {
+            method: 'POST',
+            auth: { bearer: apiLayerToken },
+            body,
+        }, false);
+
+        assert.equal(denied.status, 403);
+        assert.equal(denied.body.message, 'Layer token does not have the feature:submit permission');
+
+        await flight.config!.models.Layer.commit(3, { permissions: ['feature:submit', 'video:*'] });
+
+        const granted = await flight.fetch('/api/connection/1/submit', {
+            method: 'POST',
+            auth: { bearer: apiLayerToken },
+            body,
+        }, true);
+
+        assert.equal(granted.status, 200);
+
+        // 1.0 Layers are never held to feature:submit
+        await flight.config!.models.Layer.commit(3, { schema: '1.0', permissions: [] });
+
+        const legacy = await flight.fetch('/api/connection/1/submit', {
+            method: 'POST',
+            auth: { bearer: apiLayerToken },
+            body,
+        }, true);
+
+        assert.equal(legacy.status, 200);
     } catch (err) {
         assert.ifError(err);
     }
@@ -217,6 +266,16 @@ test('POST: api/connection/1/submit - features with geometry are archived with a
                     properties: { callsign: 'Point One', type: 'a-f-G', stale: 3600 },
                     geometry: { type: 'Point', coordinates: [-105, 39] },
                 }, {
+                    id: 'poly-1',
+                    type: 'Feature',
+                    properties: { callsign: 'Poly One', type: 'u-d-f', stale: 3600 },
+                    geometry: { type: 'Polygon', coordinates: [[[-105, 39], [-104, 39], [-104, 40], [-105, 39]]] },
+                }, {
+                    id: 'poly-1',
+                    type: 'Feature',
+                    properties: { callsign: 'Poly One Updated', type: 'u-d-f', stale: 3600 },
+                    geometry: { type: 'Polygon', coordinates: [[[-105, 39], [-104, 39], [-104, 40], [-105, 39]]] },
+                }, {
                     id: 'no-geom-3',
                     type: 'Feature',
                     properties: { callsign: 'Device Three' },
@@ -232,10 +291,15 @@ test('POST: api/connection/1/submit - features with geometry are archived with a
 
         const features = await flight.config!.pg
             .select()
-            .from(ConnectionFeature);
+            .from(ConnectionFeature)
+            .orderBy(ConnectionFeature.id);
 
-        assert.equal(features.length, 1);
+        assert.equal(features.length, 2);
         assert.equal(features[0].id, 'point-1');
+        assert.equal(features[1].id, 'poly-1');
+        assert.equal(features[1].geometry.type, 'Polygon');
+        assert.equal(features[1].properties.callsign, 'Poly One Updated');
+        assert.ok(features[1].geometry.type === 'Polygon' && features[1].geometry.coordinates[0].every(coord => coord.length === 3));
         assert.equal(features[0].connection, 1);
         assert.equal(features[0].layer, 1);
         assert.equal(features[0].properties.callsign, 'Point One');
@@ -270,7 +334,7 @@ test('POST: api/connection/1/submit - archive=false with a user token', async ()
         assert.deepEqual(res.body.skipped, []);
 
         const remaining = await flight.config!.models.ConnectionFeature.count();
-        assert.equal(Number(remaining), 1);
+        assert.equal(Number(remaining), 2);
     } catch (err) {
         assert.ifError(err);
     }
@@ -427,7 +491,7 @@ test('POST: api/connection/1/submit - CoreEntity & CoreDevice maps create record
         await models.LayerMapping.generate({
             layer: 1,
             schema: 'incident',
-            destination: LayerMapping_Destination.COREENTITY,
+            destination: LayerMapping_Destination.COREEVENT,
             name: 'Severe',
             query: 'properties.metadata.severity > 3',
             mapping: {
@@ -443,7 +507,7 @@ test('POST: api/connection/1/submit - CoreEntity & CoreDevice maps create record
         await models.LayerMapping.generate({
             layer: 1,
             schema: 'incident',
-            destination: LayerMapping_Destination.COREENTITY,
+            destination: LayerMapping_Destination.COREEVENT,
             name: 'Incident Defaults',
             query: 'properties.metadata.title != null',
             mapping: {
@@ -643,7 +707,7 @@ test('POST: api/connection/1/submit - channels, style, links & active', async ()
         await models.LayerMapping.generate({
             layer: 1,
             schema: 'dispatch',
-            destination: LayerMapping_Destination.COREENTITY,
+            destination: LayerMapping_Destination.COREEVENT,
             name: 'Calls',
             query: 'properties.metadata.kind = "call"',
             mapping: {
@@ -741,7 +805,7 @@ test('POST: api/connection/1/submit - ended as seconds from submission is pushed
         await models.LayerMapping.generate({
             layer: 1,
             schema: 'cad',
-            destination: LayerMapping_Destination.COREENTITY,
+            destination: LayerMapping_Destination.COREEVENT,
             name: 'CAD',
             query: null,
             mapping: {
@@ -806,7 +870,7 @@ test('POST: api/connection/1/submit - update: false fields are only applied when
         await models.LayerMapping.generate({
             layer: 1,
             schema: 'hydrant',
-            destination: LayerMapping_Destination.COREENTITY,
+            destination: LayerMapping_Destination.COREEVENT,
             name: 'Hydrants',
             query: null,
             mapping: {
@@ -897,7 +961,7 @@ test('POST: api/connection/1/submit - records inherit the Channels of the Connec
         await models.LayerMapping.generate({
             layer: 1,
             schema: 'inherit',
-            destination: LayerMapping_Destination.COREENTITY,
+            destination: LayerMapping_Destination.COREEVENT,
             name: 'No Channels',
             query: null,
             mapping: { name: '{{title}}', type: '10031000001211000000' },
@@ -972,7 +1036,7 @@ test('POST: api/connection/1/submit - a CoreEntity map that cannot produce a typ
         await models.LayerMapping.generate({
             layer: 1,
             schema: 'alert',
-            destination: LayerMapping_Destination.COREENTITY,
+            destination: LayerMapping_Destination.COREEVENT,
             name: 'No Type',
             query: null,
             mapping: { remarks: '{{text}}' },

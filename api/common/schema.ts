@@ -1,9 +1,9 @@
 import { sql } from 'drizzle-orm';
 import { primaryKey } from 'drizzle-orm/pg-core';
 import { Static } from '@sinclair/typebox';
-import type { ProfileVideoPosition } from './types.js';
+import type { ProfileVideoPosition, ChatroomExternalMetadata, ChatMessageMetadata } from './types.js';
 import type { StyleContainer } from './style.js';
-import { CoreEntityLink, CoreEntityStyle, CoreEntityMission } from './types.js';
+import { CoreEntityLink, CoreEntityStyle, CoreEventMission } from './types.js';
 import type { FilterContainer } from './filter.js';
 import type { PaletteFeatureStyle } from '../stateless/lib/palette.js';
 import { Polygon, Point } from 'geojson';
@@ -17,7 +17,8 @@ import {
     BasemapTerrain_Encoding,
     ProfilePaging_Type,
     Basemap_Type, Basemap_Format, Basemap_Scheme, VideoLease_SourceType, BasicGeometryType, Basemap_Protocol,
-    ProfileChatStatus, CoreEntity_Priority, CoreEntityBoardColumn_Type, CoreEntityEffect_Status, LayerMapping_Destination,
+    ChatMessageStatus, ChatroomType, ChatMemberRole, CoreEvent_Priority, CoreEventBoardColumn_Type, CoreEventEffect_Status,
+    CoreEntityTimeline_Type, LayerMapping_Destination,
 } from './enums.js';
 import { bigint, boolean, uuid, numeric, integer, doublePrecision, timestamp, pgTable, serial, varchar, text, unique, index, uniqueIndex } from 'drizzle-orm/pg-core';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
@@ -33,7 +34,7 @@ export const SpatialRefSys = pgTable('spatial_ref_sys', {
 
 export const CoreEntity = pgTable('core_entity', {
     id: uuid().primaryKey().default(sql`gen_random_uuid()`),
-    kind: text().$type<LayerMapping_Destination>().notNull().default(LayerMapping_Destination.COREENTITY),
+    kind: text().$type<LayerMapping_Destination>().notNull().default(LayerMapping_Destination.COREEVENT),
     created: timestamp({ withTimezone: true, mode: 'string' }).notNull().default(sql`Now()`),
     updated: timestamp({ withTimezone: true, mode: 'string' }).notNull().default(sql`Now()`),
     username: text().references(() => Profile.username),
@@ -46,6 +47,7 @@ export const CoreEntity = pgTable('core_entity', {
     links: jsonb().$type<Array<Static<typeof CoreEntityLink>>>().notNull().default([]),
     style: jsonb().$type<Static<typeof CoreEntityStyle>>().notNull().default({}),
     geometry: geometry({ type: GeometryType.Point, srid: 4326 }).$type<Point>(), // Required for Events - a Device may be unlocated
+    stale: integer(), // Seconds after its last update the Entity stops being broadcast - NULL never expires
 });
 
 /**
@@ -73,9 +75,9 @@ export const CoreEntityEvent = pgTable('core_entity_event', {
     id: uuid().primaryKey().references(() => CoreEntity.id, { onDelete: 'cascade' }),
     started: timestamp({ withTimezone: true, mode: 'string' }).notNull().default(sql`Now()`),
     ended: timestamp({ withTimezone: true, mode: 'string' }), // A future time keeps the Event active until then
-    priority: text().$type<CoreEntity_Priority>().notNull().default(CoreEntity_Priority.NONE),
+    priority: text().$type<CoreEvent_Priority>().notNull().default(CoreEvent_Priority.NONE),
     location: text().notNull().default(''), // Human readable location - ie: an address
-    missions: jsonb().$type<Array<Static<typeof CoreEntityMission>>>().notNull().default([]), // TAK Server Missions associated with the Event
+    missions: jsonb().$type<Array<Static<typeof CoreEventMission>>>().notNull().default([]), // TAK Server Missions associated with the Event
 });
 
 /**
@@ -107,7 +109,7 @@ export const CoreEntityChannel = pgTable('core_entity_channel', {
 }));
 
 /** A KanBan Board of Core Events - each Board belongs to a single TAK Channel */
-export const CoreEntityBoard = pgTable('core_entity_board', {
+export const CoreEventBoard = pgTable('core_entity_board', {
     id: uuid().primaryKey().default(sql`gen_random_uuid()`),
     created: timestamp({ withTimezone: true, mode: 'string' }).notNull().default(sql`Now()`),
     updated: timestamp({ withTimezone: true, mode: 'string' }).notNull().default(sql`Now()`),
@@ -121,15 +123,15 @@ export const CoreEntityBoard = pgTable('core_entity_board', {
 });
 
 /** KanBan style columns of a single Board */
-export const CoreEntityBoardColumn = pgTable('core_entity_board_column', {
+export const CoreEventBoardColumn = pgTable('core_entity_board_column', {
     id: uuid().primaryKey().default(sql`gen_random_uuid()`),
     created: timestamp({ withTimezone: true, mode: 'string' }).notNull().default(sql`Now()`),
     updated: timestamp({ withTimezone: true, mode: 'string' }).notNull().default(sql`Now()`),
-    board: uuid().notNull().references(() => CoreEntityBoard.id, { onDelete: 'cascade' }),
+    board: uuid().notNull().references(() => CoreEventBoard.id, { onDelete: 'cascade' }),
     name: text().notNull(),
     description: text().notNull().default(''),
     color: text().notNull().default(''), // Hex colour the Column is rendered with - ie: #ff0000
-    type: text().$type<CoreEntityBoardColumn_Type>().notNull().default(CoreEntityBoardColumn_Type.CUSTOM),
+    type: text().$type<CoreEventBoardColumn_Type>().notNull().default(CoreEventBoardColumn_Type.CUSTOM),
     position: integer().notNull().default(0),
 }, (table) => {
     return {
@@ -138,12 +140,12 @@ export const CoreEntityBoardColumn = pgTable('core_entity_board_column', {
 });
 
 /** Placement of a Core Event in a Column - an Event can only sit in one Column per Board */
-export const CoreEntityBoardEvent = pgTable('core_entity_board_event', {
+export const CoreEventBoardEvent = pgTable('core_entity_board_event', {
     id: uuid().primaryKey().default(sql`gen_random_uuid()`),
     created: timestamp({ withTimezone: true, mode: 'string' }).notNull().default(sql`Now()`),
     updated: timestamp({ withTimezone: true, mode: 'string' }).notNull().default(sql`Now()`),
-    board: uuid().notNull().references(() => CoreEntityBoard.id, { onDelete: 'cascade' }),
-    column: uuid().notNull().references(() => CoreEntityBoardColumn.id, { onDelete: 'cascade' }),
+    board: uuid().notNull().references(() => CoreEventBoard.id, { onDelete: 'cascade' }),
+    column: uuid().notNull().references(() => CoreEventBoardColumn.id, { onDelete: 'cascade' }),
     event: uuid().notNull().references(() => CoreEntity.id, { onDelete: 'cascade' }),
     position: integer().notNull().default(0),
 }, table => ({
@@ -151,7 +153,7 @@ export const CoreEntityBoardEvent = pgTable('core_entity_board_event', {
 }));
 
 /** A person assigned to manage a Core Event in some capacity - ie: IC, JAG */
-export const CoreEntityAssignment = pgTable('core_entity_assignment', {
+export const CoreEventAssignment = pgTable('core_entity_assignment', {
     id: uuid().primaryKey().default(sql`gen_random_uuid()`),
     created: timestamp({ withTimezone: true, mode: 'string' }).notNull().default(sql`Now()`),
     updated: timestamp({ withTimezone: true, mode: 'string' }).notNull().default(sql`Now()`),
@@ -166,8 +168,29 @@ export const CoreEntityAssignment = pgTable('core_entity_assignment', {
     };
 });
 
+/** A dated entry on a Core Entity - a comment, a CAD unit status, a location fix, etc. */
+export const CoreEntityTimeline = pgTable('core_entity_timeline', {
+    id: uuid().primaryKey().default(sql`gen_random_uuid()`),
+    created: timestamp({ withTimezone: true, mode: 'string' }).notNull().default(sql`Now()`),
+    updated: timestamp({ withTimezone: true, mode: 'string' }).notNull().default(sql`Now()`),
+    occurred: timestamp({ withTimezone: true, mode: 'string' }).notNull().default(sql`Now()`), // When the entry happened at its source
+    entity: uuid().notNull().references(() => CoreEntity.id, { onDelete: 'cascade' }),
+    type: text().$type<CoreEntityTimeline_Type>().notNull().default(CoreEntityTimeline_Type.COMMENT),
+    username: text().references(() => Profile.username, { onDelete: 'set null' }), // Set when the author has a Profile
+    layer: integer().references(() => Layer.id, { onDelete: 'set null' }), // Set when written by a Layer token
+    author: text().notNull().default(''), // Display name - a dispatcher, a unit, an ETL
+    body: text().notNull().default(''),
+    metadata: jsonb().$type<Record<string, unknown>>().notNull().default({}), // Type specific payload - ie: unit & status
+    external_id: text(), // ID of the entry in the source system for dedup
+}, (table) => {
+    return {
+        entity_occurred_idx: index('core_entity_timeline_entity_occurred_idx').on(table.entity, table.occurred),
+        external_idx: uniqueIndex('core_entity_timeline_entity_external_id_idx').on(table.entity, table.external_id).where(sql`external_id IS NOT NULL`),
+    };
+});
+
 /** A Device acting on a Core Event - ie: navigate to, loiter around */
-export const CoreEntityEffect = pgTable('core_entity_effect', {
+export const CoreEventEffect = pgTable('core_entity_effect', {
     id: uuid().primaryKey().default(sql`gen_random_uuid()`),
     created: timestamp({ withTimezone: true, mode: 'string' }).notNull().default(sql`Now()`),
     updated: timestamp({ withTimezone: true, mode: 'string' }).notNull().default(sql`Now()`),
@@ -176,7 +199,7 @@ export const CoreEntityEffect = pgTable('core_entity_effect', {
     event: uuid().notNull().references(() => CoreEntity.id, { onDelete: 'cascade' }),
     device: uuid().notNull().references(() => CoreEntity.id, { onDelete: 'cascade' }),
     action: text().notNull(),
-    status: text().$type<CoreEntityEffect_Status>().notNull().default(CoreEntityEffect_Status.TASKED),
+    status: text().$type<CoreEventEffect_Status>().notNull().default(CoreEventEffect_Status.TASKED),
     metadata: jsonb().$type<Record<string, unknown>>().notNull().default({}), // Action specific parameters - ie: loiter radius
 });
 
@@ -206,7 +229,7 @@ export const CoreFormColumn = pgTable('core_form_column', {
     created: timestamp({ withTimezone: true, mode: 'string' }).notNull().default(sql`Now()`),
     updated: timestamp({ withTimezone: true, mode: 'string' }).notNull().default(sql`Now()`),
     form: uuid().notNull().references(() => CoreForm.id, { onDelete: 'cascade' }),
-    column: uuid().notNull().references(() => CoreEntityBoardColumn.id, { onDelete: 'cascade' }),
+    column: uuid().notNull().references(() => CoreEventBoardColumn.id, { onDelete: 'cascade' }),
     required: boolean().notNull().default(false), // Must the Form be completed for Events in the Column
 }, table => ({
     column_form_idx: unique().on(table.column, table.form),
@@ -227,7 +250,7 @@ export const CoreFormResponse = pgTable('core_form_response', {
 });
 
 /** Links a Core Event to a given Form Response */
-export const CoreEntityResponse = pgTable('core_entity_response', {
+export const CoreEventResponse = pgTable('core_entity_response', {
     event: uuid().notNull().references(() => CoreEntity.id, { onDelete: 'cascade' }),
     response: uuid().notNull().references(() => CoreFormResponse.id, { onDelete: 'cascade' }),
 }, table => ({
@@ -341,33 +364,102 @@ export const ProfileFileChannel = pgTable('profile_file_channel', {
     file_channel_idx: unique().on(table.file, table.channel),
 }));
 
-export const ProfileChatroom = pgTable('profile_chatroom', {
-    id: text().primaryKey(),
-
-    name: text().notNull(),
-    icon: text().notNull(),
-
-    username: text().notNull().references(() => Profile.username),
+export const Chatroom = pgTable('chatroom', {
+    id: uuid().primaryKey().default(sql`gen_random_uuid()`),
     created: timestamp({ withTimezone: true, mode: 'string' }).notNull().default(sql`Now()`),
     updated: timestamp({ withTimezone: true, mode: 'string' }).notNull().default(sql`Now()`),
+
+    type: text().$type<ChatroomType>().notNull(),
+    name: text().notNull().default(''),
+
+    // Natural key of rooms that exist once per pair or per user - direct:<uid>|<uid>, broadcast:<username>
+    key: text().unique(),
 });
 
-export const ProfileChat = pgTable('profile_chats', {
+export const ChatroomExternal = pgTable('chatroom_external', {
     id: serial().primaryKey(),
-    username: text().notNull().references(() => Profile.username),
+    chatroom: uuid().notNull().references(() => Chatroom.id, { onDelete: 'cascade' }),
+    system: text().notNull(),
+    external_id: text().notNull(),
+    metadata: jsonb().$type<ChatroomExternalMetadata>().notNull().default({}),
+}, (table) => ({
+    system_external_idx: unique('chatroom_external_system_external_id_idx').on(table.system, table.external_id),
+    chatroom_idx: index('chatroom_external_chatroom_idx').on(table.chatroom),
+}));
+
+export const ChatroomMember = pgTable('chatroom_member', {
+    id: serial().primaryKey(),
+    chatroom: uuid().notNull().references(() => Chatroom.id, { onDelete: 'cascade' }),
+    created: timestamp({ withTimezone: true, mode: 'string' }).notNull().default(sql`Now()`),
+
+    // UID the member is known by on the TAK network
+    uid: text().notNull(),
+    callsign: text().notNull(),
+
+    // Set when the member is a user of this CloudTAK Server
+    username: text().references(() => Profile.username, { onDelete: 'cascade' }),
+
+    role: text().$type<ChatMemberRole>().notNull().default(ChatMemberRole.MEMBER),
+
+    // Messages before this are not visible to the member
+    joined: timestamp({ withTimezone: true, mode: 'string' }).notNull().default(sql`Now()`),
+    last_read: timestamp({ withTimezone: true, mode: 'string' }),
+    muted: boolean().notNull().default(false),
+}, (table) => ({
+    chatroom_uid_idx: unique('chatroom_member_chatroom_uid_idx').on(table.chatroom, table.uid),
+    username_idx: index('chatroom_member_username_idx').on(table.username),
+}));
+
+export const ChatMessage = pgTable('chat_message', {
+    id: uuid().primaryKey().default(sql`gen_random_uuid()`),
+    chatroom: uuid().notNull().references(() => Chatroom.id, { onDelete: 'cascade' }),
     created: timestamp({ withTimezone: true, mode: 'string' }).notNull().default(sql`Now()`),
     updated: timestamp({ withTimezone: true, mode: 'string' }).notNull().default(sql`Now()`),
 
-    read: boolean().notNull().default(false),
-    chatroom: text().notNull(),
-    sender_callsign: text().notNull(),
     sender_uid: text().notNull(),
-    message_id: text().notNull(),
-    message: text().notNull(),
+    sender_callsign: text().notNull(),
 
-    // Delivery status of an outgoing message: sent, pending, failed, delivered, read
-    status: text().$type<ProfileChatStatus>(),
-});
+    body: text().notNull(),
+    reply_to: uuid().references((): AnyPgColumn => ChatMessage.id, { onDelete: 'set null' }),
+    metadata: jsonb().$type<ChatMessageMetadata>().notNull().default({}),
+
+    edited: timestamp({ withTimezone: true, mode: 'string' }),
+    deleted: timestamp({ withTimezone: true, mode: 'string' }),
+
+    // Furthest delivery state reached by any recipient: sent, pending, failed, delivered, read
+    status: text().$type<ChatMessageStatus>(),
+}, (table) => ({
+    chatroom_created_idx: index('chat_message_chatroom_created_idx').on(table.chatroom, table.created),
+}));
+
+export const ChatMessageExternal = pgTable('chat_message_external', {
+    id: serial().primaryKey(),
+    message: uuid().notNull().references(() => ChatMessage.id, { onDelete: 'cascade' }),
+    chatroom: uuid().notNull().references(() => Chatroom.id, { onDelete: 'cascade' }),
+    system: text().notNull(),
+    external_id: text().notNull(),
+}, (table) => ({
+    chatroom_system_external_idx: unique('chat_message_external_chatroom_system_external_id_idx').on(table.chatroom, table.system, table.external_id),
+    message_idx: index('chat_message_external_message_idx').on(table.message),
+}));
+
+export const ChatMessageReceipt = pgTable('chat_message_receipt', {
+    message: uuid().notNull().references(() => ChatMessage.id, { onDelete: 'cascade' }),
+    uid: text().notNull(),
+    delivered: timestamp({ withTimezone: true, mode: 'string' }),
+    read: timestamp({ withTimezone: true, mode: 'string' }),
+}, (table) => ({
+    pk: primaryKey({ columns: [table.message, table.uid] }),
+}));
+
+export const ChatReaction = pgTable('chat_reaction', {
+    message: uuid().notNull().references(() => ChatMessage.id, { onDelete: 'cascade' }),
+    uid: text().notNull(),
+    emoji: text().notNull(),
+    created: timestamp({ withTimezone: true, mode: 'string' }).notNull().default(sql`Now()`),
+}, (table) => ({
+    pk: primaryKey({ columns: [table.message, table.uid, table.emoji] }),
+}));
 
 export const VideoLease = pgTable('video_lease', {
     id: serial().primaryKey(),
@@ -453,7 +545,7 @@ export const Basemap = pgTable('basemaps', {
     name: text().notNull(),
     url: text().notNull(),
 
-    protocol: text().notNull().default(Basemap_Protocol.ZXY),
+    protocol: text().$type<Basemap_Protocol>().notNull().default(Basemap_Protocol.ZXY),
 
     bounds: geometry({ type: GeometryType.Polygon, srid: 4326 }).$type<Polygon>(),
     // TileJSON 3.0.0 center: [longitude, latitude, zoom]
@@ -477,6 +569,7 @@ export const Basemap = pgTable('basemaps', {
     scheme: text().$type<Basemap_Scheme>().notNull().default(Basemap_Scheme.XYZ),
     overlay: boolean().notNull().default(false),
     tilejson: text(),
+    args: jsonb().$type<Record<string, string | string[]>>().notNull().default({}),
 }, (table) => {
     return {
         username_idx: index('basemaps_username_idx').on(table.username),
@@ -683,7 +776,7 @@ export const LayerOutgoing = pgTable('layers_outgoing', {
     subscriptions: text().array().notNull().default([]),
 
     environment: jsonb().notNull().default({}),
-    ephemeral: jsonb().$type<Record<string, any>>().notNull().default({}),
+    ephemeral: jsonb().$type<Record<string, unknown>>().notNull().default({}),
 });
 
 export const LayerIncoming = pgTable('layers_incoming', {
@@ -699,7 +792,7 @@ export const LayerIncoming = pgTable('layers_incoming', {
     enabled_styles: boolean().notNull().default(false),
     styles: jsonb().$type<Static<typeof StyleContainer>>().notNull().default({}),
     environment: jsonb().notNull().default({}),
-    ephemeral: jsonb().$type<Record<string, any>>().notNull().default({}),
+    ephemeral: jsonb().$type<Record<string, unknown>>().notNull().default({}),
     config: jsonb().$type<Static<typeof Layer_Config>>().notNull().default({}),
 
     // Data Destinations
@@ -849,6 +942,25 @@ export const ProfileOverlay = pgTable('profile_overlays', {
     mode: text().notNull(),
     mode_id: text(), // Used for Data not for Profile
     url: text().notNull(),
+    args: jsonb().$type<Record<string, string | string[]>>().notNull().default({}),
 }, t => ({
     unq: unique().on(t.username, t.url),
 }));
+
+export const Plugin = pgTable('plugin', {
+    id: uuid().primaryKey().default(sql`gen_random_uuid()`),
+    created: timestamp({ withTimezone: true, mode: 'string' }).notNull().default(sql`Now()`),
+    updated: timestamp({ withTimezone: true, mode: 'string' }).notNull().default(sql`Now()`),
+    name: text().notNull().unique(),
+    description: text().notNull().default(''),
+    author: text().notNull().default(''),
+    license: text().notNull().default(''),
+    homepage: text().notNull().default(''),
+    logo: text(),
+    enabled: boolean().notNull().default(false),
+    api_version: integer().notNull().default(1),
+    version: text(),
+    sha256: text(),
+    size: integer(),
+    username: text().references(() => Profile.username, { onDelete: 'set null' }),
+});

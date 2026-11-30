@@ -13,8 +13,11 @@ import { defineStore } from 'pinia'
 import { markRaw } from 'vue';
 import DrawTool, { DrawToolMode } from './modules/draw.ts';
 import IconManager from './modules/icons.ts';
+import FontManager from './modules/fonts.ts';
 import MenuManager from './modules/menu.ts';
 import BottomBarManager from './modules/bottombar.ts';
+import ControlManager from './modules/controls.ts';
+import HistoryLayer from './modules/history.ts';
 import { useDeviceStore, type BatteryInfo, type NativeDeliveryOptions } from './device.ts';
 import { useAppStore } from './app.ts';
 import * as Comlink from 'comlink';
@@ -27,14 +30,16 @@ import type { NavigationState, NavigationDirection, NavigationMode } from '../li
 import { syncPushToken } from '../base/push.ts';
 import { normalizePointType } from '../utils/point-type.ts';
 import { WorkerMessageType, LocationState } from '../utils/events.ts';
-import type { WorkerMessage, SyncTriggerReason } from '../utils/events.ts';
+import type { WorkerMessage, SyncTriggerReason, MissionRenderFeatureBody } from '../utils/events.ts';
 import Overlay from '../base/overlay-class.ts';
 import OverlayManager from '../base/overlay.ts';
 import { invalidateOfflinePMTiles } from './modules/pmtiles.ts';
+import { initOfflineTiles } from './modules/offline-tiles.ts';
 import { FeatureVisibility } from './modules/feature-visibility.ts';
 import Subscription from '../base/subscription.ts';
+import { renderMissionFeature } from '../base/subscription-feature.ts';
 import Filter from '../base/filter.ts';
-import { stdurl, getRuntimeToken, serverUrl } from '../std.js';
+import { getRuntimeToken, serverUrl } from '../std.js';
 import * as mapgl from 'maplibre-gl'
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
 import type Atlas from '../workers/atlas.ts';
@@ -43,6 +48,8 @@ import ProfileConfig from '../base/profile.ts';
 import Config from '../base/config.ts';
 import { isNativePlatform, whenForegrounded } from '../utils/capacitor.ts';
 import { withTimeout } from '../utils/async.ts';
+import { sessionLabel } from '../utils/session-label.ts';
+import { CameraFollower } from '../utils/camera-follower.ts';
 import { db, suspendDatabase, resumeDatabase, liveQuery } from '../database.ts';
 import { serializeWorkerBootConfig } from '../utils/worker-boot.ts';
 
@@ -51,6 +58,11 @@ import type { LngLat, LngLatLike, Point, MapMouseEvent, MapGeoJSONFeature, GeoJS
 import type { Position } from '@capacitor/geolocation';
 import type { Position as GeoJSONPosition } from 'geojson';
 
+// Kept outside Pinia state: Vue's reactive set trap recurses forever on a Comlink proxy
+let atlasRawWorker: Worker | undefined;
+let atlasWorkerReady: Promise<void> | undefined;
+let atlasWorker: Comlink.Remote<Atlas> | undefined;
+
 const finiteOrNull = (value: unknown): number | null => {
     return typeof value === 'number' && Number.isFinite(value) ? value : null;
 };
@@ -58,11 +70,28 @@ const finiteOrNull = (value: unknown): number | null => {
 // Missions the dirty sweep has already warned about having no overlay
 const sweepWarned = new Set<string>();
 
+// A Feature_Render nudge is waiting to run - a burst of them (eg. a bulk
+// delete) collapses into one updateCOT
+let cotRenderQueued = false;
+
 const WORKER_READY_TIMEOUT_MS = 20000;
 const WORKER_INIT_TIMEOUT_MS = 30000;
-const OFFLINE_TILES_LIST_TIMEOUT_MS = 10000;
 const WORKER_LIFECYCLE_TIMEOUT_MS = 5000;
 const COT_REFRESH_INTERVAL_MS = 500;
+
+const SELF_LOCATE_ZOOM = 14;
+// Fraction of the smaller viewport dimension within which the puck stays sticky
+const SELF_FOLLOW_RADIUS = 0.2;
+const SELF_FOLLOW_EASE_MS = 500;
+const LOCATION_PENDING_TIMEOUT_MS = 30000;
+
+let lastSelf: { lat: number; lng: number } | null = null;
+let locationPendingTimer: ReturnType<typeof setTimeout> | null = null;
+let cameraFollower: CameraFollower | null = null;
+
+// Outside the store's state: $reset() must not drop registered menu items or controls
+const menuManager = new MenuManager();
+const controlManager = new ControlManager();
 
 function waitForAtlasWorkerReady(worker: Worker): Promise<void> {
     return new Promise((resolve, reject) => {
@@ -98,13 +127,14 @@ export const useMapStore = defineStore('cloudtak', {
         _map?: mapgl.Map;
         _draw?: DrawTool;
         _icons?: IconManager;
-        _menu?: unknown;
         _bottomBar?: unknown;
+        _history?: unknown;
 
         _removeOrientationListener?: () => Promise<void>;
         _cotResync?: Promise<void>;
         _destroying?: Promise<void>;
         _removePushTokenListener?: () => void;
+        _removeOfflineTiles?: () => void;
         _overlaySubscription?: { unsubscribe: () => void };
         _overlayReconcile?: Promise<void>;
         _overlayReconcileQueued?: boolean;
@@ -116,6 +146,13 @@ export const useMapStore = defineStore('cloudtak', {
         // Lock the map view to a given CoT - The last element is the currently locked value
         // this is an array so that things like the radial menu can temporarily lock state but remember the previous lock value when they are closed
         locked: Array<string>;
+
+        // Keep the map softly centred on the self puck while it stays near the centre of the view
+        selfFollow: boolean;
+        // Centre on the self puck when the next fix arrives
+        locateOnFix: boolean;
+        // A GPS fix has been requested and not yet delivered
+        locationPending: boolean;
 
         callsign: string;
         zoom: string;
@@ -153,9 +190,7 @@ export const useMapStore = defineStore('cloudtak', {
         // Native app is in the background: storage is suspended, timers paused
         backgrounded: boolean;
 
-        _rawWorker?: Worker;
-        _workerReady?: Promise<void>;
-        _worker?: Comlink.Remote<Atlas>;
+        workerStarted: boolean;
         mission: Subscription | undefined;
         terrainEnabled: boolean;
         container?: HTMLElement;
@@ -171,11 +206,16 @@ export const useMapStore = defineStore('cloudtak', {
         // Human-readable description of the current map loading step
         loadingStage: string;
         isOpen: boolean;
+        // Name of the other session broadcasting the user's location, null while this one does
+        standbyFor: string | null;
+        // When the connection first closed, null while open or never opened
+        connectionClosedAt: number | null;
         // Device network status as reported by the device store
         isOnline: boolean;
         // Last connectivity restoration - watch it to retry deferred work
         syncTrigger: { reason: SyncTriggerReason; at: number } | null;
         userOrientationMode: boolean;
+        searchShown: boolean;
         pitch: number;
         bearing: number;
         selected: Map<string, COT>;
@@ -196,9 +236,7 @@ export const useMapStore = defineStore('cloudtak', {
         }
     } => {
         return {
-            _rawWorker: undefined,
-            _workerReady: undefined,
-            _worker: undefined,
+            workerStarted: false,
             _destroying: undefined,
             _bottomBar: markRaw(new BottomBarManager()),
             timer: null,
@@ -234,17 +272,23 @@ export const useMapStore = defineStore('cloudtak', {
 
             lastUpdateCOTErrorSignature: null,
             locked: [],
+            selfFollow: true,
+            locateOnFix: false,
+            locationPending: false,
             terrainEnabled: false,
             hasNoChannels: false,
             offlineTiles: new Set<string>(),
             channelChange: false,
             isOpen: false,
+            standbyFor: null,
+            connectionClosedAt: null,
             isOnline: typeof navigator === 'undefined' || navigator.onLine !== false,
             syncTrigger: null,
             isMapLoaded: false,
             isMapLoadedFully: false,
             loadingStage: '',
             userOrientationMode: false,
+            searchShown: false,
             pitch: 0,
             bearing: 0,
             mission: undefined,
@@ -277,23 +321,38 @@ export const useMapStore = defineStore('cloudtak', {
             return this._icons as IconManager;
         },
         menu: function(): MenuManager {
-            if (!this._menu) throw new Error('Menu Manager has not yet initialized');
-            return this._menu as MenuManager;
+            return menuManager;
+        },
+        controls: function(): ControlManager {
+            return controlManager;
         },
         bottomBar: function(): BottomBarManager {
             if (!this._bottomBar) throw new Error('BottomBar Manager has not yet initialized');
             return this._bottomBar as BottomBarManager;
         },
+        history: function(): HistoryLayer {
+            if (!this._history) throw new Error('History Layer has not yet initialized');
+            return this._history as HistoryLayer;
+        },
         worker: function(): Comlink.Remote<Atlas> {
-            if (!this._worker) throw new Error('Atlas worker has not yet started');
-            return this._worker as Comlink.Remote<Atlas>;
+            if (!this.workerStarted || !atlasWorker) throw new Error('Atlas worker has not yet started');
+            return atlasWorker;
         }
     },
     actions: {
+        setConnectionOpen: function(open: boolean): void {
+            this.isOpen = open;
+            if (open) {
+                this.connectionClosedAt = null;
+            } else if (this.connectionClosedAt === null) {
+                this.connectionClosedAt = Date.now();
+            }
+        },
+
         // A refreshed login token - the worker reconnects its WebSocket with it
         updateToken: async function(token: string): Promise<void> {
-            if (!this._worker) return;
-            await this.worker.setToken(token);
+            if (!atlasWorker) return;
+            await atlasWorker.setToken(token);
         },
 
         startLocationWatch: async function() {
@@ -328,9 +387,14 @@ export const useMapStore = defineStore('cloudtak', {
             let battery: BatteryInfo = { level: null, charging: null };
             let batteryAt = 0;
 
+            if (!this.manualLocationMode && this.location !== LocationState.Preset) {
+                this.setLocationPending(true);
+            }
+
             await deviceStore.geolocation.startWatch(async (position: Position) => {
                 if (this.manualLocationMode || this.location === LocationState.Preset) return;
 
+                this.setLocationPending(false);
                 this.locationAccuracy = position.coords.accuracy;
                 this.gpsCoordinates = {
                     lat: position.coords.latitude,
@@ -385,6 +449,115 @@ export const useMapStore = defineStore('cloudtak', {
             } else {
                 const accuracy = this.location === LocationState.Preset ? 0 : this.locationAccuracy;
                 control.setLocation(this.gpsCoordinates, accuracy);
+            }
+
+            this.followSelf();
+        },
+        setLocationPending: function(pending: boolean): void {
+            if (locationPendingTimer) {
+                clearTimeout(locationPendingTimer);
+                locationPendingTimer = null;
+            }
+
+            this.locationPending = pending;
+            if (!pending) return;
+
+            locationPendingTimer = setTimeout(() => {
+                locationPendingTimer = null;
+                this.locationPending = false;
+                this.locateOnFix = false;
+            }, LOCATION_PENDING_TIMEOUT_MS);
+        },
+        armSelfFollow: function(): void {
+            this.selfFollow = true;
+        },
+        releaseSelfFollow: function(): void {
+            this.selfFollow = false;
+            cameraFollower?.setCenter(null);
+        },
+        setOrientationMode: function(enabled: boolean): void {
+            this.userOrientationMode = enabled;
+            if (!enabled) cameraFollower?.stop();
+            else if (this.deviceHeading !== null) cameraFollower?.setBearing(this.deviceHeading);
+        },
+        toggleCompass: function(): void {
+            if (this.userOrientationMode) {
+                this.setOrientationMode(false);
+                this.map.setBearing(0);
+            } else if (this.bearing !== 0) {
+                this.map.setBearing(0);
+            } else {
+                this.setOrientationMode(true);
+            }
+        },
+        selfCameraBlocked: function(): boolean {
+            return this.locked.length > 0
+                || this.manualLocationMode
+                || this.draw.mode !== DrawToolMode.STATIC;
+        },
+        /**
+         * Jump to the self puck and re-arm the soft follow.
+         * Returns false when no location is known.
+         */
+        centerOnSelf: function(zoom = SELF_LOCATE_ZOOM): boolean {
+            this.armSelfFollow();
+
+            if (!this._map || !this.gpsCoordinates) return false;
+            if (![LocationState.Live, LocationState.Preset].includes(this.location)) return false;
+
+            cameraFollower?.setCenter(null);
+            this.map.jumpTo({ center: this.gpsCoordinates, zoom });
+            return true;
+        },
+        /**
+         * Launch / foreground behaviour: centre on the puck now if a location
+         * is known, otherwise as soon as the pending fix lands.
+         */
+        locateSelf: function(): void {
+            if (!this._map || this.selfCameraBlocked()) return;
+
+            const zoom = Math.max(this.map.getZoom(), SELF_LOCATE_ZOOM);
+            this.locateOnFix = !this.centerOnSelf(zoom);
+        },
+        followSelf: function(): void {
+            const prev = lastSelf;
+            const next = this.location === LocationState.Disabled || !this.gpsCoordinates
+                ? null
+                : { ...this.gpsCoordinates };
+            lastSelf = next;
+
+            if (!this._map || !next) return;
+
+            if (this.locateOnFix) {
+                this.locateOnFix = false;
+                if (!this.selfCameraBlocked()) {
+                    this.centerOnSelf(Math.max(this.map.getZoom(), SELF_LOCATE_ZOOM));
+                }
+                return;
+            }
+
+            if (!this.selfFollow || !prev) return;
+            if (prev.lng === next.lng && prev.lat === next.lat) return;
+            if (this.selfCameraBlocked()) return;
+
+            const map = this.map;
+            if (map.isMoving()) return;
+
+            const container = map.getContainer();
+            const radius = Math.min(container.clientWidth, container.clientHeight) * SELF_FOLLOW_RADIUS;
+
+            // The puck left the centre (pan, search flyTo, etc) - stay put
+            // until centerOnSelf() re-arms the follow
+            if (map.project(prev).dist(map.project(map.getCenter())) > radius) {
+                this.releaseSelfFollow();
+                return;
+            }
+
+            // The compass rotation and an ease cannot share the camera
+            if (this.userOrientationMode && this.deviceHeading !== null && cameraFollower) {
+                cameraFollower.setCenter(next);
+            } else {
+                map.easeTo({ center: next, duration: SELF_FOLLOW_EASE_MS });
             }
         },
         routingControl: function(): RoutingControl | undefined {
@@ -522,7 +695,7 @@ export const useMapStore = defineStore('cloudtak', {
             }
         },
         startWorker: function() {
-            if (this._rawWorker) return;
+            if (atlasRawWorker) return;
 
             // The server URL rides along on the worker name so the worker's
             // module evaluation never waits on IndexedDB
@@ -536,9 +709,10 @@ export const useMapStore = defineStore('cloudtak', {
                 true
             );
 
-            this._rawWorker = markRaw(rawWorker);
-            this._workerReady = waitForAtlasWorkerReady(rawWorker);
-            this._worker = markRaw(Comlink.wrap<Atlas>(rawWorker));
+            atlasRawWorker = rawWorker;
+            atlasWorkerReady = waitForAtlasWorkerReady(rawWorker);
+            atlasWorker = Comlink.wrap<Atlas>(rawWorker);
+            this.workerStarted = true;
         },
         startRefreshTimer: function() {
             if (this.timer) window.clearInterval(this.timer);
@@ -564,7 +738,7 @@ export const useMapStore = defineStore('cloudtak', {
             }
 
             // Worker first - its WebSocket handlers are the busiest writers
-            if (this._worker) {
+            if (atlasWorker) {
                 try {
                     await withTimeout(this.worker.suspend(), WORKER_LIFECYCLE_TIMEOUT_MS, 'Atlas worker suspend');
                 } catch (err) {
@@ -578,11 +752,23 @@ export const useMapStore = defineStore('cloudtak', {
             if (!this.backgrounded) return;
             this.backgrounded = false;
 
+            if (this.isMapLoadedFully) {
+                this.locateSelf();
+
+                if (
+                    useDeviceStore().geolocation.canStartWatch()
+                    && !this.manualLocationMode
+                    && this.location !== LocationState.Preset
+                ) {
+                    this.setLocationPending(true);
+                }
+            }
+
             // Main thread first so a worker write cannot re-run a liveQuery
             // against a still-suspended main-thread database
             resumeDatabase();
 
-            if (this._worker) {
+            if (atlasWorker) {
                 try {
                     await withTimeout(this.worker.resume(), WORKER_LIFECYCLE_TIMEOUT_MS, 'Atlas worker resume');
                 } catch (err) {
@@ -590,13 +776,14 @@ export const useMapStore = defineStore('cloudtak', {
                 }
             }
 
-            // iOS may have killed the tile workers while backgrounded; replace
-            // them before refresh() pushes new source data through them
+            // iOS may have killed the tile workers while backgrounded. MapLibre
+            // only checks on visibilitychange, which WKWebView fires unreliably,
+            // so ask before refresh() pushes new source data through them
             if (this._map) {
                 try {
-                    await withTimeout(mapgl.restartWorkers(), WORKER_LIFECYCLE_TIMEOUT_MS, 'MapLibre worker restart');
+                    await withTimeout(mapgl.getGlobalDispatcher().ensureWorkers(), WORKER_LIFECYCLE_TIMEOUT_MS, 'MapLibre worker check');
                 } catch (err) {
-                    console.warn('MapLibre worker restart failed', err);
+                    console.warn('MapLibre worker check failed', err);
                 }
             }
 
@@ -621,8 +808,8 @@ export const useMapStore = defineStore('cloudtak', {
         },
         _destroy: async function() {
             // Capture current worker instances to avoid races with $reset()/state() creating new ones.
-            const currentWorker = this._worker;
-            const currentRawWorker = this._rawWorker;
+            const currentWorker = atlasWorker;
+            const currentRawWorker = atlasRawWorker;
             const deviceStore = useDeviceStore();
 
             if (this.timer) {
@@ -667,10 +854,26 @@ export const useMapStore = defineStore('cloudtak', {
                 this._removePushTokenListener();
                 this._removePushTokenListener = undefined;
             }
+            if (this._removeOfflineTiles) {
+                this._removeOfflineTiles();
+                this._removeOfflineTiles = undefined;
+            }
             if (this._overlaySubscription) {
                 this._overlaySubscription.unsubscribe();
                 this._overlaySubscription = undefined;
             }
+
+            if (this._history) {
+                try {
+                    this.history.destroy();
+                } catch (err) {
+                    console.error('Failed to destroy history layer:', err);
+                }
+                this._history = undefined;
+            }
+
+            cameraFollower?.stop();
+            cameraFollower = null;
 
             if (this._map) {
                 try {
@@ -681,6 +884,13 @@ export const useMapStore = defineStore('cloudtak', {
                 }
             }
             OverlayManager.clearLoaded();
+
+            if (atlasRawWorker === currentRawWorker) {
+                atlasWorker = undefined;
+                atlasRawWorker = undefined;
+                atlasWorkerReady = undefined;
+            }
+
             this.$reset();
         },
         makeActiveMission: async function(mission?: Subscription): Promise<void> {
@@ -891,6 +1101,20 @@ export const useMapStore = defineStore('cloudtak', {
          * from the worker but failed to apply - without this those features
          * would never render again.
          */
+        repaintAfterRestore: async function(): Promise<void> {
+            if (!this.isMapLoadedFully) return;
+
+            try {
+                await this.resyncCOT();
+
+                await Promise.allSettled(OverlayManager.missionOverlays().map((overlay) => {
+                    return this.renderMission(String(overlay.mode_id));
+                }));
+            } catch (err) {
+                console.error('Repaint after context restore failed', err);
+            }
+        },
+
         resyncCOT: async function(): Promise<void> {
             if (this._cotResync) return this._cotResync;
 
@@ -929,10 +1153,88 @@ export const useMapStore = defineStore('cloudtak', {
             const subscription = sub || await Subscription.from(guid, { subscribed: true });
             if (!subscription) return false;
 
+            // Read before the stored features so an edit landing in between
+            // is in one or the other, never neither
+            const pending = await this.worker.db.missionPending(guid);
+            const collection = await subscription.feature.collection(false);
+
+            // Keep local edits drawn ahead of their write on the overlay
+            if (pending.add.length || pending.remove.length) {
+                const replaced = new Set<string | number | undefined>([
+                    ...pending.remove,
+                    ...pending.add.map((feat) => feat.id)
+                ]);
+
+                collection.features = [
+                    ...collection.features.filter((feat) => !replaced.has(feat.id)),
+                    ...pending.add.map((feat) => renderMissionFeature(feat))
+                ];
+            }
+
             // @ts-expect-error Source.setData is not defined
-            oStore.setData(await subscription.feature.collection(false));
+            oStore.setData(collection);
 
             return true;
+        },
+        /**
+         * Draw a single local Mission feature edit onto its overlay straight
+         * from memory - the worker posts this before persisting the edit, and
+         * the Mission_Change_Feature render that follows the write reconciles it
+         */
+        renderMissionFeature: function(body: MissionRenderFeatureBody): void {
+            const overlay = OverlayManager.loadedByMode('mission', body.guid);
+            if (!overlay || !this._map) return;
+
+            const oStore = this._map.getSource(String(overlay.id)) as GeoJSONSource | undefined;
+            if (!oStore) return;
+
+            // An add replaces any existing feature with the same id
+            oStore.updateData({
+                add: body.add ? [renderMissionFeature(body.add)] : undefined,
+                remove: body.remove ? [body.remove] : undefined
+            }).catch((err: unknown) => {
+                // Not fatal - the full render after the write still paints it
+                console.warn(`Mission:${body.guid} optimistic render failed`, err);
+            });
+        },
+        /**
+         * Repaint a Mission overlay after its features changed in IndexedDB.
+         * Unlike loadMission this is a single render with no Active Mission or
+         * network side effects, as it runs for every Mission feature change
+         */
+        refreshMission: async function(guid: string): Promise<void> {
+            // Leave the flag set so the sweep repaints once the overlay loads
+            if (!OverlayManager.loadedByMode('mission', guid)) return;
+
+            // Clear first so a write racing this render stays flagged for the sweep
+            await db.subscription.update(guid, { dirty: false });
+
+            let painted = false;
+            try {
+                painted = await this.renderMission(guid);
+            } finally {
+                // Not painted - flag it again so the sweep retries
+                if (!painted) await db.subscription.update(guid, { dirty: true });
+            }
+        },
+        /**
+         * Load a Mission overlay's data without blocking the caller - the
+         * single in-flight load is kept on the overlay so creators can await it
+         */
+        startMissionLoad: function(overlay: Overlay): void {
+            if (overlay._load || !overlay.mode_id) return;
+
+            overlay.loading = true;
+
+            overlay._load = this.loadMission(overlay.mode_id, { reload: true })
+                .catch((err) => {
+                    console.error('Failed to load Mission', err);
+                    overlay._error = err instanceof Error ? err : new Error(String(err));
+                    return null;
+                })
+                .finally(() => {
+                    overlay.loading = false;
+                });
         },
         /**
          * Given a mission Guid, attempt to refresh the Map Layer, loading the mission if it isn't already loaded
@@ -1017,26 +1319,23 @@ export const useMapStore = defineStore('cloudtak', {
                     : undefined;
                 if (control) control.setHeading(heading);
 
-                if (this.userOrientationMode && heading !== null && this._map) {
-                    this.map.setBearing(heading);
+                if (this.userOrientationMode && heading !== null) {
+                    cameraFollower?.setBearing(heading);
                 }
             });
 
             const { value: token } = await Preferences.get({ key: 'token' });
 
             this.loadingStage = 'Initializing worker…';
-            await withTimeout(this._workerReady!, WORKER_READY_TIMEOUT_MS, 'Atlas worker startup');
+            await withTimeout(atlasWorkerReady!, WORKER_READY_TIMEOUT_MS, 'Atlas worker startup');
+            await withTimeout(this.worker.setSessionLabel(sessionLabel()), WORKER_INIT_TIMEOUT_MS, 'Session label');
             await withTimeout(this.worker.init(token || ''), WORKER_INIT_TIMEOUT_MS, 'Atlas worker init');
 
-            try {
-                this.offlineTiles = new Set(await withTimeout(
-                    this.worker.tiles.list(),
-                    OFFLINE_TILES_LIST_TIMEOUT_MS,
-                    'Offline tiles list'
-                ));
-            } catch (err) {
-                console.warn('Failed to list offline tiles', err);
-            }
+            this._removeOfflineTiles?.();
+            this._removeOfflineTiles = initOfflineTiles(this.worker.tiles, (ids, changed) => {
+                for (const asset of changed) invalidateOfflinePMTiles(asset);
+                this.offlineTiles = ids;
+            });
 
             this.channel.onmessage = async (event: MessageEvent<WorkerMessage>) => {
                 const msg = event.data;
@@ -1065,6 +1364,7 @@ export const useMapStore = defineStore('cloudtak', {
                     this.syncGeolocateControl();
                     this.syncRoutingControl();
                 } else if (msg.type === WorkerMessageType.Profile_Location_Coordinates) {
+                    this.setLocationPending(false);
                     this.locationAccuracy = msg.body.accuracy;
                     this.gpsSpeed = finiteOrNull(msg.body.speed);
                     this.gpsAltitude = finiteOrNull(msg.body.altitude);
@@ -1094,15 +1394,17 @@ export const useMapStore = defineStore('cloudtak', {
                     this.speedUnit = msg.body.unit;
                 } else if (msg.type === WorkerMessageType.Map_Projection) {
                     map.setProjection(msg.body);
+                } else if (msg.type === WorkerMessageType.Broadcast_State) {
+                    this.standbyFor = msg.body.standbyFor;
                 } else if (msg.type === WorkerMessageType.Connection_Open) {
-                    this.isOpen = true;
+                    this.setConnectionOpen(true);
                 } else if (msg.type === WorkerMessageType.Connection_Close) {
-                    this.isOpen = false;
+                    this.setConnectionOpen(false);
                 } else if (msg.type === WorkerMessageType.Connection_AuthFailure) {
-                    this.isOpen = false;
+                    this.setConnectionOpen(false);
                     await useAppStore().sessionExpired();
                 } else if (msg.type === WorkerMessageType.Connection_Revoked) {
-                    this.isOpen = false;
+                    this.setConnectionOpen(false);
                     await useAppStore().sessionRevoked();
                 } else if (msg.type === WorkerMessageType.Network_Change) {
                     this.isOnline = msg.body.online === true;
@@ -1114,11 +1416,23 @@ export const useMapStore = defineStore('cloudtak', {
                     this.hasNoChannels = false;
                 } else if (msg.type === WorkerMessageType.Channel_Change) {
                     this.channelChange = true;
+                } else if (msg.type === WorkerMessageType.Feature_Render) {
+                    if (!cotRenderQueued) {
+                        cotRenderQueued = true;
+                        setTimeout(() => {
+                            cotRenderQueued = false;
+                            void this.updateCOT();
+                        }, 0);
+                    }
+                } else if (msg.type === WorkerMessageType.Mission_Render_Feature) {
+                    this.renderMissionFeature(msg.body as MissionRenderFeatureBody);
                 } else if (msg.type === WorkerMessageType.Mission_Change_Feature) {
                     // A failed render stays dirty - the sweep repaints it
-                    await this.loadMission(msg.body.guid).catch((err: unknown) => {
+                    await this.refreshMission(msg.body.guid).catch((err: unknown) => {
                         console.error(`Mission:${msg.body.guid} render failed after feature change:`, err);
                     });
+                } else if (msg.type === WorkerMessageType.History_Change) {
+                    if (this._history) this.history.onChange(msg.body);
                 } else if (msg.type === WorkerMessageType.Iconset_Change) {
                     // `purge` iconsets changed content: drop their MapLibre images to
                     // re-resolve. `added` iconsets are newly cached: only retry fallbacks.
@@ -1127,17 +1441,6 @@ export const useMapStore = defineStore('cloudtak', {
                         this.icons.purgeIconsets(body.purge);
                         this.icons.purgeFallbacks(body.added);
                     }
-                } else if (msg.type === WorkerMessageType.Tiles_Downloaded || msg.type === WorkerMessageType.Tiles_Removed) {
-                    const asset = String(msg.body.asset);
-                    invalidateOfflinePMTiles(asset);
-
-                    const offline = new Set(this.offlineTiles);
-                    if (msg.type === WorkerMessageType.Tiles_Downloaded) {
-                        offline.add(asset);
-                    } else {
-                        offline.delete(asset);
-                    }
-                    this.offlineTiles = offline;
                 }
             }
 
@@ -1191,8 +1494,6 @@ export const useMapStore = defineStore('cloudtak', {
                 console.error('Failed to load map configuration, using defaults', err);
             }
 
-            const glyphs = `${String(stdurl('/api/fonts'))}/{fontstack}/{range}.pbf${token ? `?token=${encodeURIComponent(token)}` : ''}`;
-
             const init: mapgl.MapOptions = {
                 container: this.container,
                 hash: true,
@@ -1203,11 +1504,12 @@ export const useMapStore = defineStore('cloudtak', {
                 bearing: initBearing,
                 center: initCenter.split(',').map(Number) as LngLatLike,
                 maxPitch: 85,
+                dragRotate: { around: 'pointer' },
                 // MapLibre's default of 3px drops mobile taps whose finger drifts mid-tap, so no click event fires
                 clickTolerance: 10,
                 style: {
                     version: 8,
-                    glyphs,
+                    'font-faces': FontManager.fontFaces(),
                     sprite: sprites,
                     state: {
                         theme: { default: useAppStore().resolvedTheme },
@@ -1233,6 +1535,13 @@ export const useMapStore = defineStore('cloudtak', {
             this.loadingStage = 'Creating map…';
             mapgl.setWorkerUrl(maplibreWorkerUrl);
             const map = new mapgl.Map(init);
+
+            // A worker restart or real context loss rebuilds the style from a
+            // snapshot that lacks any updateData diff still in flight to the
+            // old workers - repaint every GeoJSON source from local storage
+            map.on('webglcontextrestored', () => {
+                void this.repaintAfterRestore();
+            });
 
             // Tag TileJSON load failures onto the owning overlay; per-tile 404s are not errors
             map.on('error', (e) => {
@@ -1294,17 +1603,22 @@ export const useMapStore = defineStore('cloudtak', {
                 this.isMapLoadedFully = true;
                 this.loadingStage = '';
 
+                this.locateSelf();
+
                 this.startRefreshTimer();
             });
 
             // eslint-disable-next-line @typescript-eslint/ban-ts-comment
             // @ts-ignore Don't remove me unless npm run doc passes
             this._map = markRaw(map);
+            cameraFollower = new CameraFollower(map);
             this._draw = markRaw(new DrawTool(this));
-            this._icons = markRaw(new IconManager(map));
-            this._menu = markRaw(new MenuManager(this));
+            this._icons = markRaw(new IconManager(map, {
+                syncIcons: () => this.worker.sync.syncIcons(),
+                syncIconset: (uid) => this.worker.sync.syncIconset(uid)
+            }));
             this.loadingStage = 'Building menus…';
-            await (this._menu as MenuManager).init();
+            await menuManager.init();
             this._bottomBar = this._bottomBar || markRaw(new BottomBarManager());
 
             // If we missed the initial location update make sure it gets synced
@@ -1350,7 +1664,7 @@ export const useMapStore = defineStore('cloudtak', {
             const wakeLockMode = (await ProfileConfig.get('display_wakelock'))?.value;
             await deviceStore.wakeLock.applyPreference(wakeLockMode);
 
-            this.isOpen = await this.worker.conn.isOpen;
+            this.setConnectionOpen(await this.worker.conn.isOpen);
 
             this.loadingStage = '';
         },
@@ -1370,7 +1684,7 @@ export const useMapStore = defineStore('cloudtak', {
 
             map.on('moveend', async () => {
                 if (this.draw.mode !== DrawToolMode.STATIC) {
-                    this.draw.snapping = await this.worker.db.snapping(this.map.getBounds().toArray());
+                    await this.draw.refreshSnapping();
                 } else {
                     this.draw.snapping.clear();
                 }
@@ -1450,7 +1764,7 @@ export const useMapStore = defineStore('cloudtak', {
             });
 
             map.on('contextmenu', (e) => {
-                if (this.draw.editing) return;
+                if (this.draw.editing || this.draw.mode !== DrawToolMode.STATIC) return;
 
                 const lngLat = e.lngLat.wrap();
                 const id = randomUUID();
@@ -1496,7 +1810,7 @@ export const useMapStore = defineStore('cloudtak', {
             // the rest of map init. Failures are logged and recorded on the
             // overlay instance for MenuOverlays to surface.
             const overlayResults = await Promise.allSettled(profileOverlays.map(item =>
-                Overlay.create(item as ProfileOverlay, { skipSave: true, skipLayers: true })
+                Overlay.create(item as ProfileOverlay, { skipLayers: true })
             ));
 
             const newOverlays: Overlay[] = [];
@@ -1527,6 +1841,15 @@ export const useMapStore = defineStore('cloudtak', {
                 type: 'geojson',
             }));
 
+            OverlayManager.applyOrder();
+
+            this._history = markRaw(new HistoryLayer(this));
+            try {
+                this.history.init();
+            } catch (err) {
+                console.error('Failed to initialize history layer:', err);
+            }
+
             await FeatureVisibility.apply();
 
             // Mission loading is fire-and-forget so it does not block map init;
@@ -1535,16 +1858,7 @@ export const useMapStore = defineStore('cloudtak', {
                 const source = map.getSource(String(overlay.id));
                 if (!source) continue;
 
-                overlay.loading = true;
-
-                this.loadMission(overlay.mode_id!, {
-                    reload: true
-                }).catch((err) => {
-                    console.error('Failed to load Mission', err);
-                    overlay._error = err instanceof Error ? err : new Error(String(err));
-                }).finally(() => {
-                    overlay.loading = false;
-                });
+                this.startMissionLoad(overlay);
             }
 
             this.isMapLoaded = true;
@@ -1581,21 +1895,25 @@ export const useMapStore = defineStore('cloudtak', {
          * originating client's change is not echoed back to the API.
          */
         reconcileOverlays: async function(): Promise<void> {
-            if (this._overlayReconcile) {
-                this._overlayReconcileQueued = true;
-                return this._overlayReconcile;
-            }
+            this._overlayReconcileQueued = true;
+            if (this._overlayReconcile) return this._overlayReconcile;
 
-            this._overlayReconcile = (async () => {
-                do {
-                    this._overlayReconcileQueued = false;
-                    await this.reconcileOverlaysOnce();
-                } while (this._overlayReconcileQueued);
-            })().finally(() => {
-                this._overlayReconcile = undefined;
-            });
+            let settled = false;
+            const run = (async () => {
+                try {
+                    while (this._overlayReconcileQueued) {
+                        this._overlayReconcileQueued = false;
+                        await this.reconcileOverlaysOnce();
+                    }
+                } finally {
+                    settled = true;
+                    this._overlayReconcile = undefined;
+                }
+            })();
 
-            return this._overlayReconcile;
+            if (!settled) this._overlayReconcile = run;
+
+            return run;
         },
         /**
          * Mark a mission subscription as unsubscribed when its overlay no
@@ -1627,9 +1945,6 @@ export const useMapStore = defineStore('cloudtak', {
                 const pos = OverlayManager.loaded.indexOf(overlay);
                 if (pos !== -1) OverlayManager.loaded.splice(pos, 1);
 
-                // Already torn down by Overlay.delete() on this client
-                if (overlay._destroyed) continue;
-
                 // The overlay was removed out from under us (another client,
                 // or the server pruned it) - drop the mission subscription so
                 // the Missions menu and share targets stop listing it
@@ -1646,20 +1961,14 @@ export const useMapStore = defineStore('cloudtak', {
                 overlay.remove();
             }
 
-            let posChanged = false;
-
             for (const item of desired) {
                 if (!this._map) return;
 
                 const loaded = OverlayManager.loadedFrom(item.id);
 
                 if (loaded) {
-                    if (loaded.pos !== item.pos) posChanged = true;
-
                     try {
-                        await loaded.applyRecord(item, {
-                            before: OverlayManager.loadedBeforeOverlay(loaded)
-                        });
+                        await loaded.applyRecord(item);
                     } catch (err) {
                         console.error(`Failed to reconcile overlay ${item.id} (${item.name}):`, err);
                     }
@@ -1668,21 +1977,12 @@ export const useMapStore = defineStore('cloudtak', {
                 }
 
                 try {
-                    const overlay = await Overlay.create(item as ProfileOverlay, { skipSave: true });
+                    const overlay = await Overlay.create(item as ProfileOverlay);
                     if (!this._map) return;
                     OverlayManager.appendLoaded(overlay);
-                    posChanged = true;
 
                     if (overlay.mode === 'mission' && overlay.mode_id) {
-                        overlay.loading = true;
-                        this.loadMission(overlay.mode_id, { reload: true })
-                            .catch((err) => {
-                                console.error('Failed to load Mission after sync', err);
-                                overlay._error = err instanceof Error ? err : new Error(String(err));
-                            })
-                            .finally(() => {
-                                overlay.loading = false;
-                            });
+                        this.startMissionLoad(overlay);
                     }
                 } catch (err) {
                     console.error(`Failed to load synced overlay ${item.id} (${item.name}):`, err);
@@ -1691,8 +1991,8 @@ export const useMapStore = defineStore('cloudtak', {
 
             if (!this._map) return;
 
-            OverlayManager.loaded.sort(OverlayManager.compareStack);
-            if (posChanged) OverlayManager.applyLoadedOrder();
+            OverlayManager.applyOrder();
+            if (this._history) this.history.restack();
 
             this.updateBackground();
             await this.updateAttribution();
@@ -1755,7 +2055,7 @@ export const useMapStore = defineStore('cloudtak', {
             // background color; checked bottom-up, the base-most one wins.
             let color: PropertyValueSpecification<string> = 'hsl(47, 26%, 88%)';
 
-            for (const overlay of OverlayManager.visibleBasemaps()) {
+            for (const overlay of OverlayManager.visible('basemap')) {
                 const bg = overlay.styles.find(
                     (l): l is Extract<LayerSpecification, { type: 'background' }> => l.type === 'background'
                 );
@@ -1770,7 +2070,7 @@ export const useMapStore = defineStore('cloudtak', {
             this.map.setPaintProperty('background', 'background-color', color);
         },
         updateAttribution: async function(): Promise<void> {
-            const attributions = OverlayManager.visibleBasemaps()
+            const attributions = OverlayManager.visible('basemap')
                 .map((overlay) => overlay.attribution)
                 .filter((a): a is string => !!a);
 
