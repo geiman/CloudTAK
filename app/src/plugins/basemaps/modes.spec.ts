@@ -4,11 +4,12 @@ import {
     beginMode,
     blankEditing,
     fromImport,
-    importWarnings,
     resolveMode,
     toBasemapBody,
+    toBasemapCreateBody,
     validateEditing,
 } from './modes.ts';
+import { normalizeEditing } from './types.ts';
 import type { BasemapImport } from './types.ts';
 
 describe('resolveMode', () => {
@@ -75,32 +76,8 @@ describe('fromImport', () => {
         expect(fromImport(data).mode).toBe('mapserver');
         expect(fromImport(data, 'imageserver').mode).toBe('imageserver');
         expect(fromImport(data).vectorLayers).toEqual([{ id: 'roads' }]);
-    });
-});
-
-describe('importWarnings', () => {
-    it('returns the distinct warnings of an imported style document', () => {
-        const warnings = importWarnings({
-            name: 'Gauges',
-            style: {
-                version: 8,
-                sources: { esri: { type: 'vector' } },
-                layers: [],
-                metadata: {
-                    'esri:warnings': ['Unsupported symbol type CIMSymbolReference', 'Unsupported symbol type CIMSymbolReference', 'Label class 0 was skipped: Unexpected "="', 5],
-                },
-            },
-        } as BasemapImport);
-
-        expect(warnings).toEqual(['Unsupported symbol type CIMSymbolReference', 'Label class 0 was skipped: Unexpected "="']);
-    });
-
-    it('returns nothing without a style document or warnings', () => {
-        expect(importWarnings({ name: 'Raster' } as BasemapImport)).toEqual([]);
-        expect(importWarnings({
-            name: 'Clean',
-            style: { version: 8, sources: {}, layers: [] },
-        } as BasemapImport)).toEqual([]);
+        expect(fromImport(data).warnings).toEqual([]);
+        expect(fromImport({ ...data, warnings: ['Unsupported symbol'] }).warnings).toEqual(['Unsupported symbol']);
     });
 });
 
@@ -167,5 +144,38 @@ describe('validateEditing', () => {
     it('requires a name and a url', () => {
         expect(validateEditing(blankEditing())).toEqual({ name: 'Cannot be empty', url: 'Cannot be empty' });
         expect(validateEditing(blankEditing({ name: 'A', url: 'https://x' }))).toEqual({ name: '', url: '' });
+    });
+});
+
+describe('toBasemapCreateBody', () => {
+    const iconset = {
+        uid: 'abc',
+        version: 1,
+        name: 'Stations',
+        skip_resize: true,
+        icons: [{ name: 'esri-marker-1', format: '.svg', iconset: 'abc', path: 'abc/esri-marker-1', data: 'data:image/svg+xml;base64,AA==', type2525b: null }],
+    };
+
+    it('carries an imported iconset through the import into the create body', () => {
+        const imported = fromImport({
+            name: 'Stations',
+            type: 'vector',
+            tiles: ['https://example.com/arcgis/rest/services/Stations/FeatureServer/0'],
+            style: { version: 8, sources: {}, layers: [] },
+            iconset,
+        } as BasemapImport, 'featureserver');
+
+        expect(imported.editing.iconset).toEqual(iconset);
+        expect(toBasemapCreateBody(imported.editing, 'featureserver', 'user').iconset).toEqual(iconset);
+        expect('iconset' in toBasemapBody(imported.editing, 'featureserver', 'user')).toBe(false);
+    });
+
+    it('omits the iconset for non-vector basemaps and when the mode is changed', () => {
+        expect('iconset' in toBasemapCreateBody(blankEditing({ type: 'raster', iconset }), 'zxy', 'user')).toBe(false);
+        expect(beginMode('zxy', blankEditing({ type: 'vector', iconset })).iconset).toBeNull();
+    });
+
+    it('ignores the iconset uid of a saved basemap', () => {
+        expect(normalizeEditing({ name: 'Saved', iconset: 'abc' } as never).iconset).toBeNull();
     });
 });

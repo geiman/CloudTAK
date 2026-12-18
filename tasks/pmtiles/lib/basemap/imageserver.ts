@@ -31,10 +31,8 @@ export default class ImageServerBasemap extends BasemapProtocol {
 
     protected async _buffer(
         z: number, x: number, y: number,
-        opts: ResolvedTileOpts,
+        _opts: ResolvedTileOpts,
     ): Promise<TileBuffer | null> {
-        void opts;
-
         try {
             const url = ImageServerBasemap.esriRasterTileURL(this.basemap.url, z, x, y);
 
@@ -72,7 +70,7 @@ export default class ImageServerBasemap extends BasemapProtocol {
             ...opts.headers,
             'Content-Type': 'image/jpeg',
             'Content-Length': tile.data.byteLength,
-            'Cache-Control': 'public, max-age=3600',
+            'Cache-Control': this.cacheControl(),
         });
 
         res.write(tile.data);

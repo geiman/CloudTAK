@@ -135,7 +135,6 @@ export enum VideoLease_SourceType {
 export enum ProfilePaging_Type {
     SMS = 'sms',
     EMAIL = 'email',
-    PUSH = 'push',
 }
 
 // Delivery status of an outgoing chat message; only moves forward. Client-only pre-server `sending` state is intentionally absent.
@@ -151,6 +150,12 @@ export enum ChatroomType {
     DIRECT = 'direct',
     GROUP = 'group',
     BROADCAST = 'broadcast',
+}
+
+export enum ScimGroupDirection {
+    IN = 'IN',
+    OUT = 'OUT',
+    BOTH = 'BOTH',
 }
 
 export enum ChatMemberRole {

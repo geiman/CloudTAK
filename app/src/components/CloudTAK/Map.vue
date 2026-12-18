@@ -110,7 +110,7 @@
                 :menu-shown='!noMenuShown'
             />
             <div
-                v-if='mapStore.navigation.active'
+                v-if='navigation.active'
                 class='position-absolute start-50 translate-middle-x'
                 style='z-index: 2; top: var(--status-bar-height, 0px);'
             >
@@ -118,7 +118,7 @@
             </div>
             <MapControls
                 v-if='mode === "Default"'
-                :class='{ "cloudtak-left-controls--nav": mapStore.navigation.active }'
+                :class='{ "cloudtak-left-controls--nav": navigation.active }'
             />
 
             <TablerModal
@@ -198,14 +198,17 @@
                         type='button'
                         class='btn-close'
                         aria-label='Close'
-                        @click='upload.shown = false'
+                        @click='closeUpload'
                     />
                     <div class='modal-body text-body'>
                         <Upload
+                            :key='upload.count - upload.files.length'
                             :url='stdurl("/api/import")'
                             method='PUT'
                             :cancel='false'
-                            @cancel='upload.shown = false'
+                            :initial='upload.files[0]'
+                            @cancel='closeUpload'
+                            @error='uploadError($event)'
                             @done='fileUpload($event)'
                         />
                     </div>
@@ -224,12 +227,12 @@
 <script setup lang='ts'>
 import GeoJSONInput from './Inputs/GeoJSONInput.vue';
 import BufferInput from './Inputs/BufferInput.vue';
-import { ref, watch, computed, toRaw, nextTick, onMounted, onBeforeUnmount, useTemplateRef } from 'vue';
+import { ref, shallowRef, watch, computed, toRaw, nextTick, onMounted, onBeforeUnmount, useTemplateRef } from 'vue';
 import GPSPanel from './GPSPanel/GPSPanel.vue';
 import PluginPane from './PluginPane.vue';
 import MapControls from './MapControls.vue';
 import {useRoute, useRouter } from 'vue-router';
-import Navigating from './Navigating.vue';
+import Navigating from '../../plugins/routes/Navigating.vue';
 import TopBar from './TopBar.vue';
 import DrawOverlay from './util/DrawOverlay.vue';
 import WarnChannels from './util/WarnChannels.vue';
@@ -263,6 +266,7 @@ import MapLoading from './MapLoading.vue';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import RadialMenu from './RadialMenu/RadialMenu.vue';
 import { useMapStore } from '../../stores/map.ts';
+import { useNavigationStore } from '../../plugins/routes/navigation.ts';
 import { useDeviceStore } from '../../stores/device.ts';
 import { useAppStore } from '../../stores/app.ts';
 import { DrawToolMode } from '../../stores/modules/draw.ts';
@@ -272,11 +276,13 @@ import { stdurl } from '../../std.ts';
 import ProfileConfig from '../../base/profile.ts';
 import { cutOverlayFeature } from './util/featureCut.ts';
 import { isIOSPlatform, isNativePlatform, addAppLifecycleListeners } from '../../utils/capacitor.ts';
+import { addSharedFilesListener, type SharedFile } from '@cloudtak/share-intake';
 import { TimeoutError } from '../../utils/async.ts';
 import { copyFeatureToClipboard, readFeatureFromClipboard } from '../../stores/device/clipboard.ts';
 import MissionInviteModal from '../../plugins/missions/MissionInviteModal.vue';
 
 const mapStore = useMapStore();
+const navigation = useNavigationStore();
 const deviceStore = useDeviceStore();
 const appStore = useAppStore();
 const floatStore = useFloatStore();
@@ -297,9 +303,16 @@ const warnChannels = ref<boolean>(false)
 
 const warnConfiguration = ref<WarnConfigurationPage | undefined>();
 
-const upload = ref({
+const upload = shallowRef<{
+    shown: boolean;
+    dragging: boolean;
+    files: SharedFile[];
+    count: number;
+}>({
     shown: false,
-    dragging: false
+    dragging: false,
+    files: [],
+    count: 0
 })
 
 const bufferCotId = ref<string | null>(null)
@@ -322,6 +335,7 @@ let bootComplete = false;
 let bootInterrupted = false;
 let unmounted = false;
 let removeAppLifecycleListeners: (() => void) | undefined;
+let removeSharedFilesListener: (() => void) | undefined;
 
 // A boot stage that times out on native is reloaded rather than retried in
 // place - terminating a worker mid-open can wedge the next attempt. Once per
@@ -512,10 +526,25 @@ onMounted(async () => {
 
         const dt = e.dataTransfer;
         if (dt && dt.types && (dt.types.indexOf ? dt.types.indexOf('Files') != -1 : dt.types.includes('Files'))) {
-            upload.value.shown = true;
-            upload.value.dragging = true;
+            upload.value = { ...upload.value, shown: true, dragging: true };
         }
     });
+
+    const removeShared = await addSharedFilesListener((files) => {
+        const queued = upload.value.files.concat(files);
+        upload.value = {
+            ...upload.value,
+            shown: true,
+            files: queued,
+            count: upload.value.files.length ? upload.value.count + files.length : files.length
+        };
+    });
+
+    if (unmounted) {
+        removeShared();
+    } else {
+        removeSharedFilesListener = removeShared;
+    }
 
     window.addEventListener('keydown', (e) => {
         if ((e.ctrlKey || e.metaKey) && e.key === 'f') {
@@ -551,6 +580,7 @@ onBeforeUnmount(() => {
     unmounted = true;
     bootComplete = true;
     removeAppLifecycleListeners?.();
+    removeSharedFilesListener?.();
     inviteChannel?.close();
     mapStore.destroy().catch((err: unknown) => {
         console.error('Map teardown failed:', err);
@@ -656,10 +686,34 @@ async function exitManualMode() {
     await mapStore.refresh();
 }
 
+function closeUpload() {
+    for (const file of upload.value.files) void file.discard();
+    upload.value = { shown: false, dragging: false, files: [], count: 0 };
+}
+
+function uploadError(err: Error) {
+    if (!upload.value.files.length) return;
+
+    closeUpload();
+    throw err;
+}
+
 function fileUpload(event: unknown) {
-    upload.value.shown = false;
-    const imp = event as { imports: Array<{ uid: string }> };
-    router.push(`/menu/imports/${imp.imports[0].uid}`)
+    const { files, count } = upload.value;
+
+    if (files.length > 1) {
+        upload.value = { ...upload.value, files: files.slice(1) };
+        return;
+    }
+
+    closeUpload();
+
+    if (count > 1) {
+        router.push('/menu/imports');
+    } else {
+        const imp = event as { imports: Array<{ uid: string }> };
+        router.push(`/menu/imports/${imp.imports[0].uid}`)
+    }
 }
 
 async function handleRadial(event: string): Promise<void> {

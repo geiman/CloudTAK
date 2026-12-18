@@ -16,6 +16,8 @@ vi.mock('../../../std.ts', () => ({
 
 vi.mock('../../../stores/map.ts', () => ({
     useMapStore: () => ({
+        _map: {},
+        workerStarted: true,
         map: {
             getCenter: () => ({ lng: -105, lat: 39.7 }),
             flyTo,
@@ -245,6 +247,44 @@ describe('CloudTAK/util/SearchBox', () => {
         }]]);
     });
 
+    it('shows map features while the place search is still pending', async () => {
+        const cot = { id: 'cot-1', properties: { callsign: 'DENVER-1', center: [-104.9, 39.7] } };
+        dbSearch.mockResolvedValueOnce(new Set([cot]) as never);
+
+        let respond: (value: unknown) => void = () => undefined;
+        GET.mockReturnValue(new Promise((resolve) => { respond = resolve; }));
+
+        const wrapper = mount(SearchBox);
+
+        await wrapper.find('input').setValue('Denver');
+        await vi.advanceTimersByTimeAsync(250);
+        await flushPromises();
+
+        expect(labels(wrapper)).toEqual(['DENVER-1']);
+
+        respond({ data: { items: [{ text: 'Denver, CO', magicKey: 'a', isCollection: false }] }, error: undefined });
+        await flushPromises();
+
+        expect(labels(wrapper)).toEqual(['DENVER-1', 'Denver, CO']);
+    });
+
+    it('keeps map features when the place search fails', async () => {
+        const cot = { id: 'cot-1', properties: { callsign: 'DENVER-1', center: [-104.9, 39.7] } };
+        dbSearch.mockResolvedValueOnce(new Set([cot]) as never);
+        GET.mockRejectedValue(new Error('offline'));
+        const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+        const wrapper = mount(SearchBox);
+
+        await wrapper.find('input').setValue('Denver');
+        await vi.advanceTimersByTimeAsync(250);
+        await flushPromises();
+
+        expect(labels(wrapper)).toEqual(['DENVER-1']);
+
+        error.mockRestore();
+    });
+
     it('lists remark matches after callsign matches with a snippet of the remark', async () => {
         const byCallsign = {
             id: 'cot-callsign',
@@ -295,6 +335,28 @@ describe('CloudTAK/util/SearchBox', () => {
 
         expect(flyTo).toHaveBeenCalledWith({ center: [-104.9903, 39.7392], zoom: 15 });
         expect(dbAdd).toHaveBeenCalledTimes(1);
+        expect(wrapper.emitted('select')).toEqual([[{
+            name: '39.73920, -104.99030',
+            coordinates: [-104.9903, 39.7392]
+        }]]);
+    });
+
+    it('emits typed text and skips the search marker when disabled', async () => {
+        GET.mockResolvedValue({ data: { items: [] }, error: undefined });
+
+        const wrapper = mount(SearchBox, { props: { marker: false } });
+        const input = wrapper.find('input');
+
+        await input.setValue('39.7392, -104.9903');
+        await vi.advanceTimersByTimeAsync(250);
+        await flushPromises();
+
+        expect(wrapper.emitted('text')?.[0]).toEqual(['39.7392, -104.9903']);
+
+        await input.trigger('keydown', { key: 'Enter' });
+        await flushPromises();
+
+        expect(dbAdd).not.toHaveBeenCalled();
         expect(wrapper.emitted('select')).toEqual([[{
             name: '39.73920, -104.99030',
             coordinates: [-104.9903, 39.7392]

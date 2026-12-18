@@ -6,15 +6,15 @@ import Auth from '../../common/auth.js';
 import type ConfigStateless from '../config.js';
 import {
     ALLOWED_METHODS,
-    IMAGE_CACHE_SECONDS,
-    REQUEST_TIMEOUT,
     fetchProxyImage,
+    isTimeout,
     readUpstreamBody,
     resolveProxyTarget,
     sanitizeRequestHeaders,
     sanitizeResponseHeaders,
     serializeRequestBody,
 } from '../lib/control/proxy.js';
+import * as Default from '../lib/constants.js';
 
 export default async function router(schema: Schema, config: ConfigStateless) {
     await schema.post('/proxy', {
@@ -40,7 +40,7 @@ export default async function router(schema: Schema, config: ConfigStateless) {
         try {
             const user = await Auth.as_user(config, req);
 
-            const parsed = await resolveProxyTarget(config, req.body.url);
+            const { url: parsed, limits } = await resolveProxyTarget(config, req.body.url);
 
             const method = String(req.body.method || 'GET').toUpperCase() as typeof ALLOWED_METHODS[number];
             if (!ALLOWED_METHODS.includes(method)) {
@@ -50,15 +50,22 @@ export default async function router(schema: Schema, config: ConfigStateless) {
             const headers = sanitizeRequestHeaders(req.body.headers);
             const body = serializeRequestBody(method, headers, req.body.body);
 
-            const upstream = await fetch(parsed, {
-                method,
-                headers,
-                body,
-                redirect: 'manual',
-                signal: AbortSignal.timeout(REQUEST_TIMEOUT),
-            });
+            let upstream, response;
+            try {
+                upstream = await fetch(parsed, {
+                    method,
+                    headers,
+                    body,
+                    redirect: 'manual',
+                    signal: AbortSignal.timeout(limits.timeoutMs),
+                });
 
-            const response = await readUpstreamBody(upstream);
+                response = await readUpstreamBody(upstream, limits.responseBytes);
+            } catch (err) {
+                if (isTimeout(err)) throw new Err(504, null, `Proxy upstream did not respond within ${limits.timeoutMs}ms`);
+                throw err;
+            }
+
             const responseHeaders = sanitizeResponseHeaders(upstream.headers);
 
             console.info(JSON.stringify({
@@ -99,7 +106,7 @@ export default async function router(schema: Schema, config: ConfigStateless) {
             res.setHeader('Content-Length', body.byteLength);
             res.setHeader('Content-Disposition', 'inline');
             res.setHeader('X-Content-Type-Options', 'nosniff');
-            res.setHeader('Cache-Control', `private, max-age=${IMAGE_CACHE_SECONDS}`);
+            res.setHeader('Cache-Control', `private, max-age=${Default.ProxyImageCacheSeconds}`);
             res.end(body);
         } catch (err) {
             Err.respond(err, res);

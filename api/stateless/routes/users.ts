@@ -1,5 +1,5 @@
 import { Type, Static } from '@sinclair/typebox';
-import { sql, eq, asc, desc, getTableColumns } from 'drizzle-orm';
+import { getTableColumns } from 'drizzle-orm';
 import Schema from '@openaddresses/batch-schema';
 import Err from '@openaddresses/batch-error';
 import Auth from '../../common/auth.js';
@@ -8,10 +8,11 @@ import { StandardResponse, ProfileResponse, ProfileListResponse, CertificateResp
 import type ConfigStateless from '../config.js';
 import { TAKRole, TAKGroup } from '@tak-ps/node-tak/lib/api/types';
 import { Profile, ProfileSession } from '../../common/schema.js';
-import * as Default from '../lib/limits.js';
+import * as Default from '../lib/constants.js';
 import ProfileControl from '../lib/control/profile.js';
 import UserControl from '../lib/control/user.js';
 import Provider from '../lib/provider.js';
+import { canonicalUsername } from '../../common/models/Profile.js';
 
 const UserResponse = Type.Composite([
     ProfileResponse,
@@ -66,34 +67,20 @@ export default async function router(schema: Schema, config: ConfigStateless) {
         try {
             await Auth.as_user(config, req);
 
-            const columns = getTableColumns(Profile);
-            const column = columns[req.query.sort as keyof typeof columns];
-            if (!column) throw new Err(400, null, `Invalid sort: ${req.query.sort}`);
+            const list = await config.models.Profile.listUsers({
+                filter: req.query.filter,
+                disabled: req.query.disabled,
+                sort: req.query.sort,
+                order: req.query.order,
+                limit: req.query.limit,
+                page: req.query.page,
+            });
 
-            // Users that have never logged in (SCIM provisioned) sort after every real login
-            let orderBy = req.query.order === 'desc' ? desc(column) : asc(column);
-            if (req.query.sort === 'last_login') {
-                orderBy = req.query.order === 'desc' ? sql`${column} DESC NULLS LAST` : sql`${column} ASC NULLS FIRST`;
-            }
-
-            const pgres = await config.models.Profile.pool.select({
-                count: sql<string>`count(*) OVER()`.as('count'),
-                profile: Profile,
-            })
-                .from(Profile)
-                .where(sql`
-                    (username ~* ${req.query.filter} OR name ~* ${req.query.filter})
-                    ${req.query.disabled === undefined ? sql`` : sql`AND disabled = ${req.query.disabled}`}
-                `)
-                .orderBy(orderBy)
-                .limit(req.query.limit)
-                .offset(req.query.page * req.query.limit);
-
-            const profiles = pgres.map(row => row.profile);
+            const profiles = list.items;
             const presence = await config.hub.wsPresence(profiles.map(user => user.username));
 
             res.json({
-                total: pgres.length ? parseInt(pgres[0].count) : 0,
+                total: list.total,
                 items: profiles.map((user) => {
                     return {
                         active: presence[user.username].active,
@@ -120,11 +107,12 @@ export default async function router(schema: Schema, config: ConfigStateless) {
         security: Auth.security({ admin: true }),
     }, async (req, res) => {
         try {
+            const username = canonicalUsername(req.params.username);
             const user = await Auth.as_user(config, req);
 
             const profileBody = req.body as UserPatchBodyType;
 
-            if (profileBody.disabled && req.params.username === user.email) {
+            if (profileBody.disabled && username === user.email) {
                 throw new Err(400, null, 'A System Administrator cannot disable their own account');
             }
 
@@ -142,22 +130,22 @@ export default async function router(schema: Schema, config: ConfigStateless) {
             }
 
             if (Object.keys(profile_body).length) {
-                await config.models.Profile.commit(req.params.username, profile_body);
+                await config.models.Profile.commit(username, profile_body);
             }
 
             if (Object.keys(profile_config).length) {
-                await config.models.ProfileConfig.commit(req.params.username, profile_config);
+                await config.models.ProfileConfig.commit(username, profile_config);
             }
 
             if (profileBody.disabled !== undefined) {
-                await userControl.disable(req.params.username, profileBody.disabled);
+                await userControl.disable(username, profileBody.disabled);
             }
 
-            const profile = await profileControl.from(req.params.username);
+            const profile = await profileControl.from(username);
 
             res.json({
                 ...profile,
-                certificate: Provider.certificate((await config.models.Profile.from(req.params.username)).auth?.cert),
+                certificate: Provider.certificate((await config.models.Profile.from(username)).auth?.cert),
             });
         } catch (err) {
             Err.respond(err, res);
@@ -175,11 +163,12 @@ export default async function router(schema: Schema, config: ConfigStateless) {
         security: Auth.security({ admin: true }),
     }, async (req, res) => {
         try {
+            const username = canonicalUsername(req.params.username);
             await Auth.as_user(config, req);
 
-            const profile = await profileControl.from(req.params.username);
+            const profile = await profileControl.from(username);
 
-            const cert = (await config.models.Profile.from(req.params.username)).auth?.cert;
+            const cert = (await config.models.Profile.from(username)).auth?.cert;
             const certificate = Provider.certificate(cert);
 
             if (certificate && cert) {
@@ -227,17 +216,18 @@ export default async function router(schema: Schema, config: ConfigStateless) {
         security: Auth.security({ admin: true }),
     }, async (req, res) => {
         try {
+            const username = canonicalUsername(req.params.username);
             const user = await Auth.as_user(config, req);
 
-            if (req.query.username !== req.params.username) {
+            if (canonicalUsername(req.query.username) !== username) {
                 throw new Err(400, null, 'Confirmation username does not match the user being erased');
-            } else if (req.params.username === user.email) {
+            } else if (username === user.email) {
                 throw new Err(400, null, 'A System Administrator cannot erase their own account');
             }
 
-            await config.models.Profile.from(req.params.username);
+            await config.models.Profile.from(username);
 
-            await userControl.erase(req.params.username);
+            await userControl.erase(username);
 
             res.json({
                 status: 200,
@@ -276,26 +266,27 @@ export default async function router(schema: Schema, config: ConfigStateless) {
                 os: Type.String(),
                 user_agent: Type.String(),
                 active: Type.Boolean(),
+                push: Type.Boolean({ description: 'The device of this session receives push notifications' }),
             })),
         }),
     }, async (req, res) => {
         try {
+            const username = canonicalUsername(req.params.username);
             const user = await Auth.as_user(config, req);
 
-            if (!user.is_admin() && req.params.username !== user.email) {
+            if (!user.is_admin() && username !== user.email) {
                 throw new Err(403, null, 'Only a System Administrator can list login sessions for another user');
             }
 
-            const list = await config.models.ProfileSession.list({
+            const list = await config.models.ProfileSession.listFor(username, {
                 limit: req.query.limit,
                 page: req.query.page,
                 sort: req.query.sort,
                 order: req.query.order,
-                where: eq(ProfileSession.username, req.params.username),
             });
 
-            const presence = await config.hub.wsPresence([req.params.username]);
-            const activeSessions = new Set<string>(presence[req.params.username].sessions);
+            const presence = await config.hub.wsPresence([username]);
+            const activeSessions = new Set<string>(presence[username].sessions);
 
             res.json({
                 total: list.total,
@@ -309,7 +300,47 @@ export default async function router(schema: Schema, config: ConfigStateless) {
                     os: item.os,
                     user_agent: item.user_agent,
                     active: activeSessions.has(item.id),
+                    push: !!item.push_token,
                 })),
+            });
+        } catch (err) {
+            Err.respond(err, res);
+        }
+    });
+
+    await schema.patch('/user/:username/session/:session', {
+        name: 'Update User Session',
+        group: 'User',
+        description: 'Update the login session making the request',
+        params: Type.Object({
+            username: Type.String(),
+            session: Type.String(),
+        }),
+        body: Type.Object({
+            push_token: Type.Union([
+                Type.String({ minLength: 1, maxLength: 4096 }),
+                Type.Null(),
+            ], { description: 'Firebase Cloud Messaging registration token of the device, which receives push notifications until the session ends' }),
+        }),
+        res: StandardResponse,
+    }, async (req, res) => {
+        try {
+            const username = canonicalUsername(req.params.username);
+            const user = await Auth.as_user(config, req);
+
+            if (username !== user.email || req.params.session !== user.session) {
+                throw new Err(403, null, 'A login session can only be updated by itself');
+            }
+
+            if (req.body.push_token === null) {
+                await config.models.ProfileSession.commit(user.session, { push_token: null });
+            } else {
+                await config.models.ProfileSession.setPush(user.session, req.body.push_token);
+            }
+
+            res.json({
+                status: 200,
+                message: 'Session Updated',
             });
         } catch (err) {
             Err.respond(err, res);
@@ -327,14 +358,15 @@ export default async function router(schema: Schema, config: ConfigStateless) {
         res: StandardResponse,
     }, async (req, res) => {
         try {
+            const username = canonicalUsername(req.params.username);
             const user = await Auth.as_user(config, req);
 
-            if (!user.is_admin() && req.params.username !== user.email) {
+            if (!user.is_admin() && username !== user.email) {
                 throw new Err(403, null, 'Only a System Administrator can terminate login sessions for another user');
             }
 
             const session = await config.models.ProfileSession.from(req.params.session);
-            if (session.username !== req.params.username) throw new Err(404, null, 'Session not found');
+            if (session.username !== username) throw new Err(404, null, 'Session not found');
 
             await revokeSessions(config, [session.id]);
 

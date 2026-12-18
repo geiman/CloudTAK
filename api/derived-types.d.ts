@@ -730,11 +730,18 @@ export interface paths {
             };
         };
         /**
-         * If the Content-Type is text/plain, then assume the body contains a TileJSON URL
+         * If the Content-Type is text/plain, then assume the body contains a TileJSON, WMTS Capabilities or MapLibre StyleJSON URL
          *                 If the Content-Type is application/json, then assume the body contains a URL import request
          *                 Alternatively, if the Content-Type is a MultiPart upload, assume the input is a TAK XML document
          *
          *                 Both return as many BaseMap fields as possible to use in the creation of a new BaseMap
+         *
+         *                 A StyleJSON URL resolves the vector source its layers draw from, returning those layers as the "style"
+         *
+         *                 When the upstream source styles features with images, they are returned as an unsaved "iconset"
+         *                 whose icons the returned style references as <iconset uid>:<icon name>
+         *
+         *                 Parts of the upstream styling that could not be imported are listed in "warnings"
          */
         put: {
             parameters: {
@@ -818,6 +825,23 @@ export interface paths {
                                 };
                                 layers: unknown[];
                             };
+                            /** @description Iconset the upstream source styles its features with - not yet persisted */
+                            iconset?: {
+                                uid: string;
+                                version: number;
+                                name: string;
+                                skip_resize: boolean;
+                                icons: {
+                                    name: string;
+                                    format: string;
+                                    iconset: string;
+                                    path: string;
+                                    data: string;
+                                    type2525b: string | null;
+                                }[];
+                            };
+                            /** @description Parts of the upstream styling that could not be imported */
+                            warnings?: string[];
                         };
                     };
                 };
@@ -948,7 +972,21 @@ export interface paths {
                         center?: number[];
                         styles?: unknown[];
                         title?: string;
-                        iconset?: null | string;
+                        /** @description UID of an existing Iconset, or an Iconset with its Icons to create alongside the Basemap */
+                        iconset?: null | string | {
+                            uid: string;
+                            version: number;
+                            name: string;
+                            skip_resize: boolean;
+                            icons: {
+                                name: string;
+                                format: string;
+                                iconset: string;
+                                path: string;
+                                data: string;
+                                type2525b: string | null;
+                            }[];
+                        };
                         tilejson?: string;
                         /** @description Query params the client appends to every tile request. A string is a single value, an array is a repeated param */
                         args?: {
@@ -3333,6 +3371,10 @@ export interface paths {
                             "retention::feature::enabled"?: boolean;
                             /** @description Number of days to retain recently deleted features */
                             "retention::feature::days"?: number;
+                            /** @description Enable retention processing for closed Core Events */
+                            "retention::event::enabled"?: boolean;
+                            /** @description Number of days to retain a Core Event after it is closed */
+                            "retention::event::days"?: number;
                             /** @description Enable notification delivery */
                             "notification::enabled"?: boolean;
                             /** @description Enable email notifications */
@@ -3480,12 +3522,32 @@ export interface paths {
                             "scim::enabled"?: boolean;
                             /** @description Bearer token an Identity Provider must present to the SCIM API */
                             "scim::token"?: string;
+                            /** @description Map SCIM Groups named <prefix><Agency ID> onto Agency Admin membership */
+                            "scim::agency::enabled"?: boolean;
+                            /** @description displayName prefix that marks a SCIM Group as a CloudTAK Agency */
+                            "scim::agency::prefix"?: string;
+                            /** @description Store SCIM Groups named <prefix><TAK Server Group> and their members */
+                            "scim::group::enabled"?: boolean;
+                            /** @description displayName prefix that marks a SCIM Group as a TAK Server Group */
+                            "scim::group::prefix"?: string;
                             "provider::url"?: string;
                             "provider::secret"?: string;
                             "provider::client"?: string;
                             /** @description Enable plugin proxy requests to admin-allowed origins */
                             "proxy::enabled"?: boolean;
-                            "proxy::whitelist"?: string[];
+                            /** @description Origins the plugin proxy may reach, each optionally overriding the default limits */
+                            "proxy::whitelist"?: {
+                                /** @description Allowed proxy origin (scheme + host + optional port) */
+                                origin: string;
+                                /** @description Largest upstream response body in bytes accepted by the plugin proxy */
+                                max_response_bytes?: number;
+                                /** @description Milliseconds the plugin proxy waits for an upstream response */
+                                timeout_ms?: number;
+                            }[];
+                            /** @description Largest upstream response body in bytes accepted by the plugin proxy */
+                            "proxy::max_response_bytes"?: number;
+                            /** @description Milliseconds the plugin proxy waits for an upstream response */
+                            "proxy::timeout_ms"?: number;
                             /** @description URL for Signup Page */
                             "login::signup"?: string;
                             /** @description URL for Forgot Password Page */
@@ -3633,6 +3695,10 @@ export interface paths {
                         "retention::feature::enabled"?: boolean;
                         /** @description Number of days to retain recently deleted features */
                         "retention::feature::days"?: number;
+                        /** @description Enable retention processing for closed Core Events */
+                        "retention::event::enabled"?: boolean;
+                        /** @description Number of days to retain a Core Event after it is closed */
+                        "retention::event::days"?: number;
                         /** @description Enable notification delivery */
                         "notification::enabled"?: boolean;
                         /** @description Enable email notifications */
@@ -3780,12 +3846,32 @@ export interface paths {
                         "scim::enabled"?: boolean;
                         /** @description Bearer token an Identity Provider must present to the SCIM API */
                         "scim::token"?: string;
+                        /** @description Map SCIM Groups named <prefix><Agency ID> onto Agency Admin membership */
+                        "scim::agency::enabled"?: boolean;
+                        /** @description displayName prefix that marks a SCIM Group as a CloudTAK Agency */
+                        "scim::agency::prefix"?: string;
+                        /** @description Store SCIM Groups named <prefix><TAK Server Group> and their members */
+                        "scim::group::enabled"?: boolean;
+                        /** @description displayName prefix that marks a SCIM Group as a TAK Server Group */
+                        "scim::group::prefix"?: string;
                         "provider::url"?: string;
                         "provider::secret"?: string;
                         "provider::client"?: string;
                         /** @description Enable plugin proxy requests to admin-allowed origins */
                         "proxy::enabled"?: boolean;
-                        "proxy::whitelist"?: string[];
+                        /** @description Origins the plugin proxy may reach, each optionally overriding the default limits */
+                        "proxy::whitelist"?: {
+                            /** @description Allowed proxy origin (scheme + host + optional port) */
+                            origin: string;
+                            /** @description Largest upstream response body in bytes accepted by the plugin proxy */
+                            max_response_bytes?: number;
+                            /** @description Milliseconds the plugin proxy waits for an upstream response */
+                            timeout_ms?: number;
+                        }[];
+                        /** @description Largest upstream response body in bytes accepted by the plugin proxy */
+                        "proxy::max_response_bytes"?: number;
+                        /** @description Milliseconds the plugin proxy waits for an upstream response */
+                        "proxy::timeout_ms"?: number;
                         /** @description URL for Signup Page */
                         "login::signup"?: string;
                         /** @description URL for Forgot Password Page */
@@ -3858,6 +3944,10 @@ export interface paths {
                             "retention::feature::enabled"?: boolean;
                             /** @description Number of days to retain recently deleted features */
                             "retention::feature::days"?: number;
+                            /** @description Enable retention processing for closed Core Events */
+                            "retention::event::enabled"?: boolean;
+                            /** @description Number of days to retain a Core Event after it is closed */
+                            "retention::event::days"?: number;
                             /** @description Enable notification delivery */
                             "notification::enabled"?: boolean;
                             /** @description Enable email notifications */
@@ -4005,12 +4095,32 @@ export interface paths {
                             "scim::enabled"?: boolean;
                             /** @description Bearer token an Identity Provider must present to the SCIM API */
                             "scim::token"?: string;
+                            /** @description Map SCIM Groups named <prefix><Agency ID> onto Agency Admin membership */
+                            "scim::agency::enabled"?: boolean;
+                            /** @description displayName prefix that marks a SCIM Group as a CloudTAK Agency */
+                            "scim::agency::prefix"?: string;
+                            /** @description Store SCIM Groups named <prefix><TAK Server Group> and their members */
+                            "scim::group::enabled"?: boolean;
+                            /** @description displayName prefix that marks a SCIM Group as a TAK Server Group */
+                            "scim::group::prefix"?: string;
                             "provider::url"?: string;
                             "provider::secret"?: string;
                             "provider::client"?: string;
                             /** @description Enable plugin proxy requests to admin-allowed origins */
                             "proxy::enabled"?: boolean;
-                            "proxy::whitelist"?: string[];
+                            /** @description Origins the plugin proxy may reach, each optionally overriding the default limits */
+                            "proxy::whitelist"?: {
+                                /** @description Allowed proxy origin (scheme + host + optional port) */
+                                origin: string;
+                                /** @description Largest upstream response body in bytes accepted by the plugin proxy */
+                                max_response_bytes?: number;
+                                /** @description Milliseconds the plugin proxy waits for an upstream response */
+                                timeout_ms?: number;
+                            }[];
+                            /** @description Largest upstream response body in bytes accepted by the plugin proxy */
+                            "proxy::max_response_bytes"?: number;
+                            /** @description Milliseconds the plugin proxy waits for an upstream response */
+                            "proxy::timeout_ms"?: number;
                             /** @description URL for Signup Page */
                             "login::signup"?: string;
                             /** @description URL for Forgot Password Page */
@@ -6254,6 +6364,10 @@ export interface paths {
                                     metadata?: {
                                         [key: string]: unknown;
                                     };
+                                    /** @description Detail elements that NodeCoT does not model, keyed by element name in xml-js compact form (_attributes, _text & child elements) */
+                                    extensions?: {
+                                        [key: string]: unknown;
+                                    };
                                     /** @description Presence of the detail.archive tag - instructs the TAK client to locally archive this feature */
                                     archived?: boolean;
                                     /** @description Presence of the detail.__forcedelete tag - on a t-x-d-d tasking, instructs the TAK client to remove the linked CoT immediately rather than marking it stale */
@@ -6899,6 +7013,10 @@ export interface paths {
                             metadata?: {
                                 [key: string]: unknown;
                             };
+                            /** @description Detail elements that NodeCoT does not model, keyed by element name in xml-js compact form (_attributes, _text & child elements) */
+                            extensions?: {
+                                [key: string]: unknown;
+                            };
                             /** @description Presence of the detail.archive tag - instructs the TAK client to locally archive this feature */
                             archived?: boolean;
                             /** @description Presence of the detail.__forcedelete tag - on a t-x-d-d tasking, instructs the TAK client to remove the linked CoT immediately rather than marking it stale */
@@ -7463,6 +7581,10 @@ export interface paths {
                                 fill?: string;
                                 "fill-opacity"?: number;
                                 metadata?: {
+                                    [key: string]: unknown;
+                                };
+                                /** @description Detail elements that NodeCoT does not model, keyed by element name in xml-js compact form (_attributes, _text & child elements) */
+                                extensions?: {
                                     [key: string]: unknown;
                                 };
                                 /** @description Presence of the detail.archive tag - instructs the TAK client to locally archive this feature */
@@ -8230,6 +8352,10 @@ export interface paths {
                                 fill?: string;
                                 "fill-opacity"?: number;
                                 metadata?: {
+                                    [key: string]: unknown;
+                                };
+                                /** @description Detail elements that NodeCoT does not model, keyed by element name in xml-js compact form (_attributes, _text & child elements) */
+                                extensions?: {
                                     [key: string]: unknown;
                                 };
                                 /** @description Presence of the detail.archive tag - instructs the TAK client to locally archive this feature */
@@ -9002,6 +9128,10 @@ export interface paths {
                                 metadata?: {
                                     [key: string]: unknown;
                                 };
+                                /** @description Detail elements that NodeCoT does not model, keyed by element name in xml-js compact form (_attributes, _text & child elements) */
+                                extensions?: {
+                                    [key: string]: unknown;
+                                };
                                 /** @description Presence of the detail.archive tag - instructs the TAK client to locally archive this feature */
                                 archived?: boolean;
                                 /** @description Presence of the detail.__forcedelete tag - on a t-x-d-d tasking, instructs the TAK client to remove the linked CoT immediately rather than marking it stale */
@@ -9572,6 +9702,10 @@ export interface paths {
                                         fill?: string;
                                         "fill-opacity"?: number;
                                         metadata?: {
+                                            [key: string]: unknown;
+                                        };
+                                        /** @description Detail elements that NodeCoT does not model, keyed by element name in xml-js compact form (_attributes, _text & child elements) */
+                                        extensions?: {
                                             [key: string]: unknown;
                                         };
                                         /** @description Presence of the detail.archive tag - instructs the TAK client to locally archive this feature */
@@ -10241,6 +10375,10 @@ export interface paths {
                                 fill?: string;
                                 "fill-opacity"?: number;
                                 metadata?: {
+                                    [key: string]: unknown;
+                                };
+                                /** @description Detail elements that NodeCoT does not model, keyed by element name in xml-js compact form (_attributes, _text & child elements) */
+                                extensions?: {
                                     [key: string]: unknown;
                                 };
                                 /** @description Presence of the detail.archive tag - instructs the TAK client to locally archive this feature */
@@ -10919,6 +11057,10 @@ export interface paths {
                                     fill?: string;
                                     "fill-opacity"?: number;
                                     metadata?: {
+                                        [key: string]: unknown;
+                                    };
+                                    /** @description Detail elements that NodeCoT does not model, keyed by element name in xml-js compact form (_attributes, _text & child elements) */
+                                    extensions?: {
                                         [key: string]: unknown;
                                     };
                                     /** @description Presence of the detail.archive tag - instructs the TAK client to locally archive this feature */
@@ -17280,6 +17422,10 @@ export interface paths {
                                 metadata?: {
                                     [key: string]: unknown;
                                 };
+                                /** @description Detail elements that NodeCoT does not model, keyed by element name in xml-js compact form (_attributes, _text & child elements) */
+                                extensions?: {
+                                    [key: string]: unknown;
+                                };
                                 /** @description Presence of the detail.archive tag - instructs the TAK client to locally archive this feature */
                                 archived?: boolean;
                                 /** @description Presence of the detail.__forcedelete tag - on a t-x-d-d tasking, instructs the TAK client to remove the linked CoT immediately rather than marking it stale */
@@ -17859,6 +18005,10 @@ export interface paths {
                                         metadata?: {
                                             [key: string]: unknown;
                                         };
+                                        /** @description Detail elements that NodeCoT does not model, keyed by element name in xml-js compact form (_attributes, _text & child elements) */
+                                        extensions?: {
+                                            [key: string]: unknown;
+                                        };
                                         /** @description Presence of the detail.archive tag - instructs the TAK client to locally archive this feature */
                                         archived?: boolean;
                                         /** @description Presence of the detail.__forcedelete tag - on a t-x-d-d tasking, instructs the TAK client to remove the linked CoT immediately rather than marking it stale */
@@ -18418,6 +18568,10 @@ export interface paths {
                                         fill?: string;
                                         "fill-opacity"?: number;
                                         metadata?: {
+                                            [key: string]: unknown;
+                                        };
+                                        /** @description Detail elements that NodeCoT does not model, keyed by element name in xml-js compact form (_attributes, _text & child elements) */
+                                        extensions?: {
                                             [key: string]: unknown;
                                         };
                                         /** @description Presence of the detail.archive tag - instructs the TAK client to locally archive this feature */
@@ -32450,7 +32604,12 @@ export interface paths {
         };
         options?: never;
         head?: never;
-        /** Update Import */
+        /**
+         * Update Import
+         *
+         *                 When an Import is marked as successful, each resulting Asset that is Cloud Optimized
+         *                 is added to the user's Profile Overlays
+         */
         patch: {
             parameters: {
                 query?: never;
@@ -36281,7 +36440,7 @@ export interface paths {
             requestBody: {
                 content: {
                     "application/json": {
-                        /** @description Case-Sensitive username, if an email, the client MUST lowercase */
+                        /** @description Case-Insensitive username */
                         username: string;
                         password: string;
                     };
@@ -36708,6 +36867,10 @@ export interface paths {
                                     fill?: string;
                                     "fill-opacity"?: number;
                                     metadata?: {
+                                        [key: string]: unknown;
+                                    };
+                                    /** @description Detail elements that NodeCoT does not model, keyed by element name in xml-js compact form (_attributes, _text & child elements) */
+                                    extensions?: {
                                         [key: string]: unknown;
                                     };
                                     /** @description Presence of the detail.archive tag - instructs the TAK client to locally archive this feature */
@@ -37374,6 +37537,10 @@ export interface paths {
                                 fill?: string;
                                 "fill-opacity"?: number;
                                 metadata?: {
+                                    [key: string]: unknown;
+                                };
+                                /** @description Detail elements that NodeCoT does not model, keyed by element name in xml-js compact form (_attributes, _text & child elements) */
+                                extensions?: {
                                     [key: string]: unknown;
                                 };
                                 /** @description Presence of the detail.archive tag - instructs the TAK client to locally archive this feature */
@@ -38050,6 +38217,10 @@ export interface paths {
                                     fill?: string;
                                     "fill-opacity"?: number;
                                     metadata?: {
+                                        [key: string]: unknown;
+                                    };
+                                    /** @description Detail elements that NodeCoT does not model, keyed by element name in xml-js compact form (_attributes, _text & child elements) */
+                                    extensions?: {
                                         [key: string]: unknown;
                                     };
                                     /** @description Presence of the detail.archive tag - instructs the TAK client to locally archive this feature */
@@ -41593,6 +41764,10 @@ export interface paths {
                                     metadata?: {
                                         [key: string]: unknown;
                                     };
+                                    /** @description Detail elements that NodeCoT does not model, keyed by element name in xml-js compact form (_attributes, _text & child elements) */
+                                    extensions?: {
+                                        [key: string]: unknown;
+                                    };
                                     /** @description Presence of the detail.archive tag - instructs the TAK client to locally archive this feature */
                                     archived?: boolean;
                                     /** @description Presence of the detail.__forcedelete tag - on a t-x-d-d tasking, instructs the TAK client to remove the linked CoT immediately rather than marking it stale */
@@ -42247,6 +42422,10 @@ export interface paths {
                                 fill?: string;
                                 "fill-opacity"?: number;
                                 metadata?: {
+                                    [key: string]: unknown;
+                                };
+                                /** @description Detail elements that NodeCoT does not model, keyed by element name in xml-js compact form (_attributes, _text & child elements) */
+                                extensions?: {
                                     [key: string]: unknown;
                                 };
                                 /** @description Presence of the detail.archive tag - instructs the TAK client to locally archive this feature */
@@ -46492,6 +46671,10 @@ export interface paths {
                             active: boolean;
                             alias: string;
                             url: string;
+                            ignoreEmbeddedKLV?: string;
+                            networkTimeout?: string;
+                            bufferTime?: string;
+                            rtspReliable?: string;
                         }[];
                     };
                 };
@@ -46769,6 +46952,10 @@ export interface paths {
                             active: boolean;
                             alias: string;
                             url: string;
+                            ignoreEmbeddedKLV?: string;
+                            networkTimeout?: string;
+                            bufferTime?: string;
+                            rtspReliable?: string;
                         }[];
                     };
                 };
@@ -49379,7 +49566,7 @@ export interface paths {
                     /** @description Order in which results are returned based on the "sort" query param */
                     order: "asc" | "desc";
                     /** @description No Description */
-                    sort: "id" | "created" | "updated" | "name" | "description" | "author" | "license" | "homepage" | "logo" | "enabled" | "api_version" | "version" | "sha256" | "size" | "username" | "enableRLS";
+                    sort: "id" | "created" | "updated" | "name" | "description" | "author" | "license" | "homepage" | "logo" | "enabled" | "cloudtak" | "version" | "sha256" | "size" | "username" | "enableRLS";
                     /** @description Filter results by a human readable name field */
                     filter: string;
                     /** @description Filter by enabled state */
@@ -49411,7 +49598,8 @@ export interface paths {
                                 homepage: string;
                                 logo: null | string;
                                 enabled: boolean;
-                                api_version: number;
+                                /** @description Semver range of CloudTAK versions the Plugin supports */
+                                cloudtak: null | string;
                                 version: null | string;
                                 sha256: null | string;
                                 size: null | number;
@@ -49538,7 +49726,8 @@ export interface paths {
                             homepage: string;
                             logo: null | string;
                             enabled: boolean;
-                            api_version: number;
+                            /** @description Semver range of CloudTAK versions the Plugin supports */
+                            cloudtak: null | string;
                             version: null | string;
                             sha256: null | string;
                             size: null | number;
@@ -49620,7 +49809,7 @@ export interface paths {
         };
         put?: never;
         post?: never;
-        /** Delete a Plugin and its bundles */
+        /** Delete a Plugin, its bundles and its settings */
         delete: {
             parameters: {
                 query?: never;
@@ -49758,7 +49947,8 @@ export interface paths {
                             homepage: string;
                             logo: null | string;
                             enabled: boolean;
-                            api_version: number;
+                            /** @description Semver range of CloudTAK versions the Plugin supports */
+                            cloudtak: null | string;
                             version: null | string;
                             sha256: null | string;
                             size: null | number;
@@ -49881,7 +50071,8 @@ export interface paths {
                             homepage: string;
                             logo: null | string;
                             enabled: boolean;
-                            api_version: number;
+                            /** @description Semver range of CloudTAK versions the Plugin supports */
+                            cloudtak: null | string;
                             version: null | string;
                             sha256: null | string;
                             size: null | number;
@@ -50074,6 +50265,460 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plugin/{:plugin}/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the keys a Plugin has stored on the server */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    /** @description No Description */
+                    ":plugin": string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            total: number;
+                            /** @description Bytes used by every value of the Plugin */
+                            size: number;
+                            /** @description Bytes the Plugin may store in total */
+                            limit: number;
+                            items: {
+                                key: string;
+                                created: string;
+                                updated: string;
+                                /** @description Size of the JSON encoded value in bytes */
+                                size: number;
+                                username: null | string;
+                            }[];
+                        };
+                    };
+                };
+                /** @description Error Response */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            status: number;
+                            message: string;
+                            /** @description Extended error details (ie: TAK Server exception trace) */
+                            details?: string;
+                        };
+                    };
+                };
+                /** @description Error Response */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            status: number;
+                            message: string;
+                            /** @description Extended error details (ie: TAK Server exception trace) */
+                            details?: string;
+                        };
+                    };
+                };
+                /** @description Error Response */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            status: number;
+                            message: string;
+                            /** @description Extended error details (ie: TAK Server exception trace) */
+                            details?: string;
+                        };
+                    };
+                };
+                /** @description Error Response */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            status: number;
+                            message: string;
+                            /** @description Extended error details (ie: TAK Server exception trace) */
+                            details?: string;
+                        };
+                    };
+                };
+                /** @description Error Response */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            status: number;
+                            message: string;
+                            /** @description Extended error details (ie: TAK Server exception trace) */
+                            details?: string;
+                        };
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plugin/{:plugin}/settings/{:key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get a value a Plugin has stored on the server */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    /** @description No Description */
+                    ":plugin": string;
+                    /** @description Key of the Plugin Setting */
+                    ":key": string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            key: string;
+                            created: string;
+                            updated: string;
+                            /** @description Size of the JSON encoded value in bytes */
+                            size: number;
+                            username: null | string;
+                            /** @description Any JSON value */
+                            value: unknown;
+                        };
+                    };
+                };
+                /** @description Error Response */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            status: number;
+                            message: string;
+                            /** @description Extended error details (ie: TAK Server exception trace) */
+                            details?: string;
+                        };
+                    };
+                };
+                /** @description Error Response */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            status: number;
+                            message: string;
+                            /** @description Extended error details (ie: TAK Server exception trace) */
+                            details?: string;
+                        };
+                    };
+                };
+                /** @description Error Response */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            status: number;
+                            message: string;
+                            /** @description Extended error details (ie: TAK Server exception trace) */
+                            details?: string;
+                        };
+                    };
+                };
+                /** @description Error Response */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            status: number;
+                            message: string;
+                            /** @description Extended error details (ie: TAK Server exception trace) */
+                            details?: string;
+                        };
+                    };
+                };
+                /** @description Error Response */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            status: number;
+                            message: string;
+                            /** @description Extended error details (ie: TAK Server exception trace) */
+                            details?: string;
+                        };
+                    };
+                };
+            };
+        };
+        /** Create or replace a value a Plugin stores on the server */
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    /** @description No Description */
+                    ":plugin": string;
+                    /** @description Key of the Plugin Setting */
+                    ":key": string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        /** @description Any JSON value */
+                        value: unknown;
+                    };
+                };
+            };
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            key: string;
+                            created: string;
+                            updated: string;
+                            /** @description Size of the JSON encoded value in bytes */
+                            size: number;
+                            username: null | string;
+                            /** @description Any JSON value */
+                            value: unknown;
+                        };
+                    };
+                };
+                /** @description Error Response */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            status: number;
+                            message: string;
+                            /** @description Extended error details (ie: TAK Server exception trace) */
+                            details?: string;
+                        };
+                    };
+                };
+                /** @description Error Response */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            status: number;
+                            message: string;
+                            /** @description Extended error details (ie: TAK Server exception trace) */
+                            details?: string;
+                        };
+                    };
+                };
+                /** @description Error Response */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            status: number;
+                            message: string;
+                            /** @description Extended error details (ie: TAK Server exception trace) */
+                            details?: string;
+                        };
+                    };
+                };
+                /** @description Error Response */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            status: number;
+                            message: string;
+                            /** @description Extended error details (ie: TAK Server exception trace) */
+                            details?: string;
+                        };
+                    };
+                };
+                /** @description Error Response */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            status: number;
+                            message: string;
+                            /** @description Extended error details (ie: TAK Server exception trace) */
+                            details?: string;
+                        };
+                    };
+                };
+            };
+        };
+        post?: never;
+        /** Delete a value a Plugin has stored on the server */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    /** @description No Description */
+                    ":plugin": string;
+                    /** @description Key of the Plugin Setting */
+                    ":key": string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            status: number;
+                            message: string;
+                            /** @description Extended error details (ie: TAK Server exception trace) */
+                            details?: string;
+                        };
+                    };
+                };
+                /** @description Error Response */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            status: number;
+                            message: string;
+                            /** @description Extended error details (ie: TAK Server exception trace) */
+                            details?: string;
+                        };
+                    };
+                };
+                /** @description Error Response */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            status: number;
+                            message: string;
+                            /** @description Extended error details (ie: TAK Server exception trace) */
+                            details?: string;
+                        };
+                    };
+                };
+                /** @description Error Response */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            status: number;
+                            message: string;
+                            /** @description Extended error details (ie: TAK Server exception trace) */
+                            details?: string;
+                        };
+                    };
+                };
+                /** @description Error Response */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            status: number;
+                            message: string;
+                            /** @description Extended error details (ie: TAK Server exception trace) */
+                            details?: string;
+                        };
+                    };
+                };
+                /** @description Error Response */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            status: number;
+                            message: string;
+                            /** @description Extended error details (ie: TAK Server exception trace) */
+                            details?: string;
+                        };
+                    };
+                };
+            };
+        };
         options?: never;
         head?: never;
         patch?: never;
@@ -51445,6 +52090,10 @@ export interface paths {
                                     metadata?: {
                                         [key: string]: unknown;
                                     };
+                                    /** @description Detail elements that NodeCoT does not model, keyed by element name in xml-js compact form (_attributes, _text & child elements) */
+                                    extensions?: {
+                                        [key: string]: unknown;
+                                    };
                                     /** @description Presence of the detail.archive tag - instructs the TAK client to locally archive this feature */
                                     archived?: boolean;
                                     /** @description Presence of the detail.__forcedelete tag - on a t-x-d-d tasking, instructs the TAK client to remove the linked CoT immediately rather than marking it stale */
@@ -52100,6 +52749,10 @@ export interface paths {
                             metadata?: {
                                 [key: string]: unknown;
                             };
+                            /** @description Detail elements that NodeCoT does not model, keyed by element name in xml-js compact form (_attributes, _text & child elements) */
+                            extensions?: {
+                                [key: string]: unknown;
+                            };
                             /** @description Presence of the detail.archive tag - instructs the TAK client to locally archive this feature */
                             archived?: boolean;
                             /** @description Presence of the detail.__forcedelete tag - on a t-x-d-d tasking, instructs the TAK client to remove the linked CoT immediately rather than marking it stale */
@@ -52664,6 +53317,10 @@ export interface paths {
                                 fill?: string;
                                 "fill-opacity"?: number;
                                 metadata?: {
+                                    [key: string]: unknown;
+                                };
+                                /** @description Detail elements that NodeCoT does not model, keyed by element name in xml-js compact form (_attributes, _text & child elements) */
+                                extensions?: {
                                     [key: string]: unknown;
                                 };
                                 /** @description Presence of the detail.archive tag - instructs the TAK client to locally archive this feature */
@@ -53428,6 +54085,10 @@ export interface paths {
                                 fill?: string;
                                 "fill-opacity"?: number;
                                 metadata?: {
+                                    [key: string]: unknown;
+                                };
+                                /** @description Detail elements that NodeCoT does not model, keyed by element name in xml-js compact form (_attributes, _text & child elements) */
+                                extensions?: {
                                     [key: string]: unknown;
                                 };
                                 /** @description Presence of the detail.archive tag - instructs the TAK client to locally archive this feature */
@@ -54876,7 +55537,7 @@ export interface paths {
                     /** @description Order in which results are returned based on the "sort" query param */
                     order: "asc" | "desc";
                     /** @description No Description */
-                    sort: "id" | "name" | "active" | "username" | "created" | "updated" | "pos" | "type" | "frequency" | "iconset" | "opacity" | "visible" | "token" | "styles" | "mode" | "mode_id" | "url" | "args" | "enableRLS";
+                    sort: "id" | "name" | "active" | "username" | "created" | "updated" | "pos" | "type" | "frequency" | "iconset" | "opacity" | "visible" | "token" | "styles" | "mode" | "mode_id" | "parent" | "url" | "args" | "enableRLS";
                 };
                 header?: never;
                 path?: never;
@@ -54909,6 +55570,7 @@ export interface paths {
                                 styles: unknown[];
                                 mode: string;
                                 mode_id: string | null;
+                                parent: null | number;
                                 url: string;
                                 /** @description Query params the client appends to every tile request. A string is a single value, an array is a repeated param */
                                 args: {
@@ -54936,6 +55598,7 @@ export interface paths {
                                 styles: unknown[];
                                 mode: string;
                                 mode_id: string | null;
+                                parent: null | number;
                                 url: string;
                                 /** @description Query params the client appends to every tile request. A string is a single value, an array is a repeated param */
                                 args: {
@@ -55086,6 +55749,8 @@ export interface paths {
                         visible?: boolean;
                         mode: string;
                         mode_id?: string;
+                        /** @description Overlay this overlay is nested under. Overlays nest a single level and children are deleted with their parent */
+                        parent?: null | number;
                         styles?: unknown[];
                         /** @description Query params the client appends to every tile request. A string is a single value, an array is a repeated param */
                         args?: {
@@ -55120,6 +55785,7 @@ export interface paths {
                             styles: unknown[];
                             mode: string;
                             mode_id: string | null;
+                            parent: null | number;
                             url: string;
                             /** @description Query params the client appends to every tile request. A string is a single value, an array is a repeated param */
                             args: {
@@ -55403,6 +56069,7 @@ export interface paths {
                                 styles: unknown[];
                                 mode: string;
                                 mode_id: string | null;
+                                parent: null | number;
                                 url: string;
                                 /** @description Query params the client appends to every tile request. A string is a single value, an array is a repeated param */
                                 args: {
@@ -55529,6 +56196,7 @@ export interface paths {
                             styles: unknown[];
                             mode: string;
                             mode_id: string | null;
+                            parent: null | number;
                             url: string;
                             /** @description Query params the client appends to every tile request. A string is a single value, an array is a repeated param */
                             args: {
@@ -55679,6 +56347,8 @@ export interface paths {
                         visible?: boolean;
                         url?: string;
                         mode_id?: string;
+                        /** @description Overlay this overlay is nested under. Overlays nest a single level and children are deleted with their parent */
+                        parent?: null | number;
                         styles?: unknown[];
                         /** @description Query params the client appends to every tile request. A string is a single value, an array is a repeated param */
                         args?: {
@@ -55711,6 +56381,7 @@ export interface paths {
                             styles: unknown[];
                             mode: string;
                             mode_id: string | null;
+                            parent: null | number;
                             url: string;
                             /** @description Query params the client appends to every tile request. A string is a single value, an array is a repeated param */
                             args: {
@@ -55954,7 +56625,7 @@ export interface paths {
             };
         };
         put?: never;
-        /** Create a new paging source. For SMS/Email a verification code is sent to the provided address/number. Push sources are device-managed and require no verification. */
+        /** Create a new paging source. A verification code is sent to the provided address/number. */
         post: {
             parameters: {
                 query?: never;
@@ -55965,7 +56636,7 @@ export interface paths {
             requestBody: {
                 content: {
                     "application/json": {
-                        type: "sms" | "email" | "push";
+                        type: "sms" | "email";
                         value?: string;
                     };
                 };
@@ -57717,6 +58388,8 @@ export interface paths {
                     };
                     content: {
                         "application/json": {
+                            /** Format: uuid */
+                            uuid: string;
                             username: string;
                             created: string;
                             updated: string;
@@ -57918,6 +58591,8 @@ export interface paths {
                     };
                     content: {
                         "application/json": {
+                            /** Format: uuid */
+                            uuid: string;
                             username: string;
                             created: string;
                             updated: string;
@@ -58685,6 +59360,7 @@ export interface paths {
                                 schemas: string[];
                                 id: string;
                                 userName: string;
+                                externalId?: string;
                                 name: {
                                     formatted: string;
                                 };
@@ -58836,6 +59512,7 @@ export interface paths {
                             schemas: string[];
                             id: string;
                             userName: string;
+                            externalId?: string;
                             name: {
                                 formatted: string;
                             };
@@ -58964,6 +59641,7 @@ export interface paths {
                             schemas: string[];
                             id: string;
                             userName: string;
+                            externalId?: string;
                             name: {
                                 formatted: string;
                             };
@@ -59116,6 +59794,7 @@ export interface paths {
                             schemas: string[];
                             id: string;
                             userName: string;
+                            externalId?: string;
                             name: {
                                 formatted: string;
                             };
@@ -59345,6 +60024,7 @@ export interface paths {
                             schemas: string[];
                             id: string;
                             userName: string;
+                            externalId?: string;
                             name: {
                                 formatted: string;
                             };
@@ -59446,7 +60126,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Groups - supports the `displayName eq "value"` and `externalId eq "value"` filters */
+        /** List stored Groups - supports the `displayName eq "value"` and `externalId eq "value"` filters */
         get: {
             parameters: {
                 query: {
@@ -59567,7 +60247,7 @@ export interface paths {
             };
         };
         put?: never;
-        /** Accept a Group - Groups are not stored, the returned id encodes the displayName so the Group can be addressed on later syncs */
+        /** Create a Group - when Agency provisioning is enabled a Group named <prefix><Agency ID> makes its members Agency Admins and when TAK Server Group provisioning is enabled a Group named <prefix><TAK Server Group> is stored with its members. Other Groups are not stored and the returned id encodes the displayName so the Group can be addressed on later syncs */
         post: {
             parameters: {
                 query?: never;
@@ -59950,7 +60630,7 @@ export interface paths {
             };
         };
         post?: never;
-        /** Delete a Group */
+        /** Delete a Group - a stored Group is removed and an Agency Group releases its Agency Admins */
         delete: {
             parameters: {
                 query?: never;
@@ -61724,7 +62404,7 @@ export interface paths {
                     /** @description Order in which results are returned based on the "sort" query param */
                     order: "asc" | "desc";
                     /** @description No Description */
-                    sort: "id" | "name" | "username" | "last_login" | "auth" | "created" | "updated" | "system_admin" | "agency_admin" | "disabled";
+                    sort: "uuid" | "external_id" | "id" | "name" | "username" | "last_login" | "auth" | "created" | "updated" | "system_admin" | "agency_admin" | "disabled";
                     /** @description Filter results by a human readable name field */
                     filter: string;
                     /** @description Only return users that have (true) or have not (false) been deprovisioned */
@@ -61745,6 +62425,8 @@ export interface paths {
                         "application/json": {
                             total: number;
                             items: {
+                                /** Format: uuid */
+                                uuid: string;
                                 username: string;
                                 name: string;
                                 created: string;
@@ -61882,6 +62564,8 @@ export interface paths {
                     };
                     content: {
                         "application/json": {
+                            /** Format: uuid */
+                            uuid: string;
                             username: string;
                             created: string;
                             updated: string;
@@ -62171,6 +62855,8 @@ export interface paths {
                     };
                     content: {
                         "application/json": {
+                            /** Format: uuid */
+                            uuid: string;
                             username: string;
                             created: string;
                             updated: string;
@@ -62335,7 +63021,7 @@ export interface paths {
                     /** @description Order in which results are returned based on the "sort" query param */
                     order: "asc" | "desc";
                     /** @description No Description */
-                    sort: "id" | "username" | "created" | "ip" | "device_type" | "browser" | "os" | "user_agent" | "refresh_hash" | "refresh_previous_hash" | "refresh_expires" | "last_refreshed" | "enableRLS";
+                    sort: "id" | "username" | "created" | "ip" | "device_type" | "browser" | "os" | "user_agent" | "refresh_hash" | "refresh_previous_hash" | "refresh_expires" | "last_refreshed" | "push_token" | "enableRLS";
                 };
                 header?: never;
                 path: {
@@ -62364,6 +63050,8 @@ export interface paths {
                                 os: string;
                                 user_agent: string;
                                 active: boolean;
+                                /** @description The device of this session receives push notifications */
+                                push: boolean;
                             }[];
                         };
                     };
@@ -62561,7 +63249,114 @@ export interface paths {
         };
         options?: never;
         head?: never;
-        patch?: never;
+        /** Update the login session making the request */
+        patch: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    /** @description No Description */
+                    ":username": string;
+                    /** @description No Description */
+                    ":session": string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        /** @description Firebase Cloud Messaging registration token of the device, which receives push notifications until the session ends */
+                        push_token: string | null;
+                    };
+                };
+            };
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            status: number;
+                            message: string;
+                            /** @description Extended error details (ie: TAK Server exception trace) */
+                            details?: string;
+                        };
+                    };
+                };
+                /** @description Error Response */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            status: number;
+                            message: string;
+                            /** @description Extended error details (ie: TAK Server exception trace) */
+                            details?: string;
+                        };
+                    };
+                };
+                /** @description Error Response */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            status: number;
+                            message: string;
+                            /** @description Extended error details (ie: TAK Server exception trace) */
+                            details?: string;
+                        };
+                    };
+                };
+                /** @description Error Response */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            status: number;
+                            message: string;
+                            /** @description Extended error details (ie: TAK Server exception trace) */
+                            details?: string;
+                        };
+                    };
+                };
+                /** @description Error Response */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            status: number;
+                            message: string;
+                            /** @description Extended error details (ie: TAK Server exception trace) */
+                            details?: string;
+                        };
+                    };
+                };
+                /** @description Error Response */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            status: number;
+                            message: string;
+                            /** @description Extended error details (ie: TAK Server exception trace) */
+                            details?: string;
+                        };
+                    };
+                };
+            };
+        };
         trace?: never;
     };
     "/api/video/auth": {
@@ -65661,6 +66456,10 @@ export interface paths {
                                     fill?: string;
                                     "fill-opacity"?: number;
                                     metadata?: {
+                                        [key: string]: unknown;
+                                    };
+                                    /** @description Detail elements that NodeCoT does not model, keyed by element name in xml-js compact form (_attributes, _text & child elements) */
+                                    extensions?: {
                                         [key: string]: unknown;
                                     };
                                     /** @description Presence of the detail.archive tag - instructs the TAK client to locally archive this feature */

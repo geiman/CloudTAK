@@ -76,6 +76,23 @@
                 style='min-height: 0;'
             >
                 <div class='pt-1'>
+                    <div
+                        v-if='overlay'
+                        class='px-2 py-2'
+                    >
+                        <PropertyOverlay :overlay='overlay' />
+                    </div>
+
+                    <div
+                        v-else-if='historyPoint'
+                        class='px-2 py-2'
+                    >
+                        <PropertyBreadcrumb
+                            :uid='historyPoint.uid'
+                            :callsign='historyPoint.callsign'
+                        />
+                    </div>
+
                     <Coordinate
                         :key='featureKey'
                         :label='feature.geometry.type === "Point" ? "Location" : "Center"'
@@ -180,6 +197,7 @@
 <script setup lang='ts'>
 import { ref, computed, watch, onMounted } from 'vue';
 import { useMapStore } from '../../stores/map.ts';
+import { useNavigationStore } from '../routes/navigation.ts';
 import type { LngLatLike, MapGeoJSONFeature } from 'maplibre-gl';
 import type { Feature } from 'geojson';
 import pointOnFeature from '@turf/point-on-feature';
@@ -195,6 +213,8 @@ import PropertySection from '../../components/CloudTAK/util/PropertySection.vue'
 import PropertyTabs, { type PropertyTab } from '../../components/CloudTAK/util/PropertyTabs.vue';
 import PropertyElevation from '../../components/CloudTAK/Property/PropertyElevation.vue';
 import PropertyRemarks from '../../components/CloudTAK/Property/PropertyRemarks.vue';
+import PropertyOverlay from '../../components/CloudTAK/Property/PropertyOverlay.vue';
+import PropertyBreadcrumb from '../../components/CloudTAK/Property/PropertyBreadcrumb.vue';
 import { cutOverlayFeature, getFeatureOverlay } from '../../components/CloudTAK/util/featureCut.ts';
 import { featureHtmlDescription, proxyHtmlImages } from '../../components/CloudTAK/util/proxyImages.ts';
 import { fetchTitleTemplate, featureTitle as resolveFeatureTitle } from '../../components/CloudTAK/util/titleTemplate.ts';
@@ -210,6 +230,7 @@ import {
 } from '@tabler/icons-vue';
 
 const mapStore = useMapStore();
+const navigation = useNavigationStore();
 
 const props = defineProps<{
     feat?: Feature | MapGeoJSONFeature
@@ -235,6 +256,11 @@ onMounted(async () => {
 });
 
 const overlay = computed(() => getFeatureOverlay(feature.value));
+
+const historyPoint = computed(() => {
+    if (!feature.value || !mapStore._history) return undefined;
+    return mapStore.history.get(String(feature.value.id));
+});
 
 const titleTemplate = ref<string | null>(null);
 
@@ -316,9 +342,9 @@ async function cutFeature() {
 }
 
 const isNavigating = computed(() => {
-    const dest = mapStore.navigation.destination;
-    return mapStore.navigation.active
-        && !mapStore.navigation.cotId
+    const dest = navigation.destination;
+    return navigation.active
+        && !navigation.cotId
         && !!dest
         && dest[0] === center.value[0]
         && dest[1] === center.value[1];
@@ -326,9 +352,9 @@ const isNavigating = computed(() => {
 
 function toggleNavigation() {
     if (isNavigating.value) {
-        mapStore.stopNavigation();
+        navigation.stop();
     } else if (feature.value) {
-        mapStore.navigateTo(center.value, featureTitle.value);
+        navigation.to(center.value, featureTitle.value);
     }
 }
 

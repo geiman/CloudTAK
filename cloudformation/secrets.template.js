@@ -1,6 +1,10 @@
 import cf from '@openaddresses/cloudfriend';
 
 const SECRETS = {
+    CapgoToken: {
+        path: 'capgo/token',
+        description: 'Capgo API key (app_admin, scoped to io.cloudtak.app) used by tag builds to request native builds'
+    },
     FirebaseIOS: {
         path: 'firebase/ios',
         description: 'Contents of app/ios/App/GoogleService-Info.plist'
@@ -17,13 +21,33 @@ const SECRETS = {
         path: 'android/signing',
         description: 'JSON: { storePassword, keyAlias, keyPassword } for the Android upload keystore'
     },
+    AndroidPlay: {
+        path: 'android/play',
+        description: 'Google Play service account JSON used to upload Android builds'
+    },
     AppleCertificate: {
         path: 'apple/certificate',
         description: 'Binary Apple distribution certificate (.p12)'
     },
+    AppleProvisioning: {
+        path: 'apple/provisioning',
+        description: 'Binary App Store provisioning profile (.mobileprovision) for io.cloudtak.app'
+    },
     AppleSigning: {
         path: 'apple/signing',
-        description: 'JSON: { certificatePassword, teamId, apiKeyId, apiIssuerId, apiKey } for Apple signing and App Store Connect'
+        description: 'JSON: { certificatePassword, installerPassword, developerIdPassword, teamId, apiKeyId, apiIssuerId, apiKey } for Apple signing and App Store Connect'
+    },
+    AppleMacInstaller: {
+        path: 'apple/mac-installer',
+        description: 'Binary Mac Installer Distribution certificate (.p12)'
+    },
+    AppleDeveloperId: {
+        path: 'apple/developer-id',
+        description: 'Binary Developer ID Application certificate (.p12) used to sign the macOS build attached to GitHub releases'
+    },
+    AppleMacProvisioning: {
+        path: 'apple/mac-provisioning',
+        description: 'Binary Mac App Store Connect provisioning profile (.provisionprofile) for io.cloudtak.app'
     }
 };
 

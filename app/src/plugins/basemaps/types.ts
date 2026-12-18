@@ -50,6 +50,8 @@ export interface EditingBasemap {
     encoding: 'mapbox' | 'terrarium' | null;
     /** Query params appended to every tile request, e.g. slope classes */
     args: Record<string, string | string[]>;
+    /** Unsaved Iconset returned by an import, created alongside the basemap */
+    iconset: BasemapImportIconset | null;
 }
 
 export interface VectorLayerFieldMap {
@@ -61,10 +63,13 @@ export interface VectorLayerDescriptor {
     fields?: VectorLayerFieldMap;
 }
 
-export type BasemapImport = paths['/api/basemap']['put']['responses']['200']['content']['application/json'] & {
+export type BasemapImport = Omit<paths['/api/basemap']['put']['responses']['200']['content']['application/json'], 'bounds' | 'vector_layers'> & {
+    bounds?: number[];
     vector_layers?: VectorLayerDescriptor[];
     tilesize?: number;
 };
+
+export type BasemapImportIconset = NonNullable<BasemapImport['iconset']>;
 
 export type BasemapSourceType = 'zxy' | 'imageserver' | 'mapserver' | 'featureserver' | 'tilejson' | 'upload' | 'hosted' | 'slope' | 'composite';
 
@@ -155,11 +160,11 @@ export const BasemapTypeConfig: Record<BasemapSourceType, {
         },
     },
     tilejson: {
-        label: 'TileJSON / WMTS Import',
-        description: 'Fetch defaults from a TileJSON or WMTS capabilities URL.',
+        label: 'TileJSON / StyleJSON / WMTS Import',
+        description: 'Fetch defaults from a TileJSON, MapLibre StyleJSON or WMTS capabilities URL.',
         icon: IconFileImport,
-        urlLabel: 'TileJSON or WMTS Capabilities URL',
-        urlDescription: 'Provide a TileJSON document or WMTS GetCapabilities URL to prefill the basemap form. Add ?layer=<identifier> to a WMTS URL to pick a layer.',
+        urlLabel: 'TileJSON, StyleJSON or WMTS Capabilities URL',
+        urlDescription: 'Provide a TileJSON document, MapLibre StyleJSON document or WMTS GetCapabilities URL to prefill the basemap form. A StyleJSON imports the layers and sprite of its vector source. Add ?layer=<identifier> to a WMTS URL to pick a layer.',
         urlPlaceholder: 'https://example.com/tilejson.json',
         urlTokens: [],
         defaults: {
@@ -290,6 +295,7 @@ export function normalizeEditing(data: Basemap | BasemapImport | BasemapListItem
         tilejson: (() => { const v = String(('tilejson' in data ? data.tilejson : undefined) ?? ''); return (v.startsWith('http://') || v.startsWith('https://')) ? v : ''; })(),
         encoding: ('encoding' in data ? (data.encoding === 'mapbox' || data.encoding === 'terrarium' ? data.encoding : null) : null) ?? null,
         args: ('args' in data && data.args && typeof data.args === 'object') ? { ...data.args } : {},
+        iconset: ('iconset' in data && data.iconset && typeof data.iconset === 'object') ? data.iconset : null,
     };
 }
 

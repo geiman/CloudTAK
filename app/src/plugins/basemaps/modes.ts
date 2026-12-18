@@ -33,6 +33,7 @@ export interface BasemapImported {
     editing: EditingBasemap;
     vectorLayers: VectorLayerDescriptor[];
     mode: BasemapSourceType;
+    warnings: string[];
 }
 
 export interface BasemapMode {
@@ -83,6 +84,7 @@ export function blankEditing(overrides: Partial<EditingBasemap> = {}): EditingBa
         tilejson: '',
         encoding: null,
         args: {},
+        iconset: null,
         ...overrides,
     };
 }
@@ -93,6 +95,7 @@ export function beginMode(mode: BasemapSourceType, editing: EditingBasemap): Edi
         ...editing,
         ...BasemapTypeConfig[mode].defaults,
         url: '',
+        iconset: null,
     };
 }
 
@@ -112,7 +115,7 @@ export function resolveMode(url: string, protocol?: string | null): BasemapSourc
     return 'zxy';
 }
 
-/** PUT /api/basemap: a bare string is a TileJSON/WMTS URL, an object is an ArcGIS service import */
+/** PUT /api/basemap: a bare string is a TileJSON/WMTS/StyleJSON URL, an object is an ArcGIS service import */
 export async function importBasemap(request: string | BasemapImportRequest): Promise<BasemapImport> {
     const res = await server.PUT('/api/basemap', typeof request === 'string'
         ? {
@@ -136,15 +139,8 @@ export function fromImport(data: BasemapImport, mode?: BasemapSourceType): Basem
         editing,
         vectorLayers: Array.isArray(data.vector_layers) ? data.vector_layers : [],
         mode: mode ?? resolveMode(editing.url),
+        warnings: data.warnings ?? [],
     };
-}
-
-/** Parts of the upstream styling that could not be converted into the imported style document */
-export function importWarnings(data: BasemapImport): string[] {
-    const warnings = data.style?.metadata?.['esri:warnings'];
-    if (!Array.isArray(warnings)) return [];
-
-    return [...new Set(warnings.filter((warning): warning is string => typeof warning === 'string'))];
 }
 
 export function validateEditing(editing: EditingBasemap): BasemapErrors {
@@ -158,7 +154,7 @@ export function toBasemapBody(
     editing: EditingBasemap,
     protocol: BasemapProtocol,
     scope: BasemapScope,
-): BasemapCreateBody {
+): Omit<BasemapCreateBody, 'iconset'> {
     return {
         scope,
         protocol,
@@ -185,4 +181,17 @@ export function toBasemapBody(
         ...(editing.type === 'vector' && editing.title.trim().length ? { title: editing.title } : {}),
         ...(editing.tilejson.trim().length ? { tilejson: editing.tilejson } : {}),
     };
+}
+
+/** POST body: an Iconset returned by the import is created alongside the basemap */
+export function toBasemapCreateBody(
+    editing: EditingBasemap,
+    protocol: BasemapProtocol,
+    scope: BasemapScope,
+): BasemapCreateBody {
+    const body = toBasemapBody(editing, protocol, scope);
+
+    return editing.iconset && editing.type === 'vector'
+        ? { ...body, iconset: editing.iconset }
+        : body;
 }

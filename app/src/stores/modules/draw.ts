@@ -17,9 +17,11 @@ import * as mapgl from 'maplibre-gl'
 import pointOnFeature from '@turf/point-on-feature';
 import { coordEach } from '@turf/meta';
 import { distance } from '@turf/distance';
+import { area } from '@turf/area';
 import type { GeoJSONFeatureId } from 'maplibre-gl'
 import type COT from '../../base/cot.ts';
 import Filter, { EDIT_HIDE_PREFIX } from '../../base/filter.ts';
+import Icon from '../../base/icon.ts';
 import { OriginMode } from '../../base/cot.ts';
 import { createCircleEllipseShape } from '../../base/cot/ellipse.ts';
 import { std, server } from '../../std.ts';
@@ -45,6 +47,12 @@ export enum DrawToolMode {
     SECTOR = 'sector',
 }
 
+const MIN_POLYGON_AREA = 1; // m²
+
+export function isDegenerate(geometry: { type: string }): boolean {
+    return geometry.type === 'Polygon' && area(geometry as Polygon) < MIN_POLYGON_AREA;
+}
+
 export default class DrawTool {
     private draw: terraDraw.TerraDraw;
 
@@ -54,7 +62,7 @@ export default class DrawTool {
 
     private _mode = ref<DrawToolMode>(DrawToolMode.STATIC);
 
-    // Bumped on every TerraDraw change event to drive reactivity for canFinish
+    // Bumped on every TerraDraw change/history event to drive reactivity for canFinish/canUndo/canRedo
     private _changeCount = ref(0);
 
     public get editing(): COT | null {
@@ -143,6 +151,28 @@ export default class DrawTool {
         }
     }
 
+    private pressedWhileDrawing = false;
+
+    // Session undo/redo swaps the edited feature out and back in, which deselects it
+    private replaying = false;
+
+    /** True when a map click belongs to the draw tool, including the click that completed a draw */
+    public get ownsClick(): boolean {
+        return this.mode !== DrawToolMode.STATIC || this.pressedWhileDrawing;
+    }
+
+    public get canUndo(): boolean {
+        void this._changeCount.value;
+
+        return this.draw.enabled && this.draw.canUndo();
+    }
+
+    public get canRedo(): boolean {
+        void this._changeCount.value;
+
+        return this.draw.enabled && this.draw.canRedo();
+    }
+
     public get canFinish(): boolean {
         // Access _changeCount to establish reactivity
         void this._changeCount.value;
@@ -177,6 +207,10 @@ export default class DrawTool {
 
     constructor(mapStore: ReturnType<typeof useMapStore>) {
         this.mapStore = mapStore;
+
+        this.mapStore.map.getCanvasContainer().addEventListener('pointerdown', () => {
+            this.pressedWhileDrawing = this.mode !== DrawToolMode.STATIC;
+        }, { capture: true });
 
         this.mapStore.map.on('moveend', async () => {
             if (this.mode !== DrawToolMode.SNAPPING) return;
@@ -264,6 +298,27 @@ export default class DrawTool {
             ? 'click-drag'
             : 'click-move-or-drag';
 
+        const sessionLevel = new terraDraw.TerraDrawSessionUndoRedo();
+
+        const replay = (step: () => boolean): boolean => {
+            this.replaying = true;
+
+            try {
+                return step();
+            } finally {
+                this.replaying = false;
+
+                if (this.editing && this.draw.hasFeature(this.editing.id)) {
+                    this.draw.selectFeature(this.editing.id);
+                }
+            }
+        };
+
+        const sessionUndo = sessionLevel.undo.bind(sessionLevel);
+        const sessionRedo = sessionLevel.redo.bind(sessionLevel);
+        sessionLevel.undo = () => replay(sessionUndo);
+        sessionLevel.redo = () => replay(sessionRedo);
+
         this.draw = new terraDraw.TerraDraw({
             adapter: new TerraDrawMapLibreGLAdapter({
                 map: this.mapStore.map,
@@ -280,9 +335,15 @@ export default class DrawTool {
                     };
                 })()
             },
+            undoRedo: {
+                modeLevel: new terraDraw.TerraDrawModeUndoRedo(),
+                sessionLevel,
+                keyboardShortcuts: new terraDraw.TerraDrawUndoRedoKeyboardShortcuts()
+            },
             modes: [
                 new terraDraw.TerraDrawPointMode({
-                    editable: true
+                    editable: true,
+                    snapping: { toCustom, showSnappingPoint: true }
                 }),
                 new terraDraw.TerraDrawLineStringMode({
                     editable: true,
@@ -354,6 +415,7 @@ export default class DrawTool {
                     const feat = this.draw.getSnapshotFeature(id);
                     if (!feat) throw new Error('Could not find underlying marker');
                     this.removeFeature(id);
+                    this.draw.clearUndoRedoHistory();
                     this.stop();
 
                     if (!this.lasso.overlay || this.lasso.overlay === "Map Features") {
@@ -426,6 +488,11 @@ export default class DrawTool {
                     const storeFeat = this.draw.getSnapshotFeature(id);
                     if (!storeFeat) throw new Error('Could not find underlying marker');
 
+                    if (isDegenerate(storeFeat.geometry)) {
+                        this.removeFeature(id);
+                        return;
+                    }
+
                     const now = new Date();
                     const feat: Feature = {
                         id: String(id),
@@ -471,6 +538,7 @@ export default class DrawTool {
                     }
 
                     this.removeFeature(id);
+                    this.draw.clearUndoRedoHistory();
 
                     const keepDropping = this.mode === DrawToolMode.POINT && this.point.drop === 'multiple';
                     if (!keepDropping) await this.stop();
@@ -490,7 +558,7 @@ export default class DrawTool {
 
         // Deselect event is for editing existing features
         this.draw.on('deselect', async () => {
-            if (!this.editing) return;
+            if (!this.editing || this.replaying) return;
 
             const feat = this.draw.getSnapshotFeature(this.editing.id);
 
@@ -517,6 +585,10 @@ export default class DrawTool {
         });
 
         this.draw.on('change', () => {
+            this._changeCount.value++;
+        });
+
+        this.draw.on('history', () => {
             this._changeCount.value++;
         });
 
@@ -759,6 +831,14 @@ export default class DrawTool {
         );
     }
 
+    undo(): void {
+        if (this.canUndo) this.draw.undo();
+    }
+
+    redo(): void {
+        if (this.canRedo) this.draw.redo();
+    }
+
     async finish(): Promise<void> {
         if (this.mode === DrawToolMode.SELECT && this.editing) {
             // For editing mode, deselectFeature triggers the 'deselect' handler which saves
@@ -784,7 +864,10 @@ export default class DrawTool {
                 && !f.properties.selectionPoint
             );
 
-            if (drawn) {
+            if (drawn && isDegenerate(drawn.geometry)) {
+                this.removeFeature(drawn.id as string);
+                await this.stop();
+            } else if (drawn) {
                 const now = new Date();
                 const feat: Feature = {
                     id: String(drawn.id),
@@ -833,6 +916,9 @@ export default class DrawTool {
 
         feat.properties.icon = this.point.icon;
         feat.properties["marker-color"] = '#FFFFFF';
+
+        const name = Icon.leaf(Icon.parse(this.point.icon)?.path ?? '');
+        if (name) feat.properties.callsign = name;
     }
 
     async stop(refresh = true): Promise<void> {
@@ -842,6 +928,8 @@ export default class DrawTool {
 
         // Reset cursor to default BEFORE stopping draw operations
         this.mapStore.map.getCanvas().style.cursor = '';
+
+        if (this.draw.enabled) this.draw.clearUndoRedoHistory();
 
         this.draw.stop();
         this.snapping.clear()
@@ -912,6 +1000,7 @@ export default class DrawTool {
                 throw new Error('Error editing this feature: ' + errorStatus[0].reason)
             }
 
+            this.draw.clearUndoRedoHistory();
             this.draw.selectFeature(cot.id);
         } catch (err) {
             await this.stop();

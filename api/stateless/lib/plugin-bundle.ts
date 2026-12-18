@@ -3,14 +3,15 @@ import { createHash } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import type { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { version } from '../../common/version.js';
 import tar from 'tar-stream';
+import semver from 'semver';
 import { Busboy } from '@fastify/busboy';
 import Err from '@openaddresses/batch-error';
 import { Type, type Static } from '@sinclair/typebox';
 import { Value } from '@sinclair/typebox/value';
-import * as Default from './limits.js';
+import * as Default from './constants.js';
 
-export const PLUGIN_API_VERSION = 1;
 const BUNDLE_MAX_BYTES = 25 * 1024 * 1024;
 
 const LOGO_MAX_LENGTH = 100_000;
@@ -48,9 +49,10 @@ export const PluginManifest = Type.Object({
         pattern: '^[a-f0-9]{64}$',
         description: 'SHA-256 of index.js',
     }),
-    api_version: Type.Optional(Type.Integer({
-        minimum: 1,
-        description: 'Version of the CloudTAK Plugin API the bundle was built against',
+    cloudtak: Type.Optional(Type.String({
+        minLength: 1,
+        maxLength: 64,
+        description: 'Semver range of CloudTAK versions the Plugin supports, e.g. >=14.7.0',
     })),
 });
 
@@ -73,8 +75,14 @@ function parseManifest(raw: Buffer): Static<typeof PluginManifest> {
         throw new Err(400, null, `Invalid ${MANIFEST}: ${first ? `${first.path || '/'} ${first.message}` : 'unknown error'}`);
     }
 
-    if ((manifest.api_version ?? PLUGIN_API_VERSION) > PLUGIN_API_VERSION) {
-        throw new Err(400, null, `Plugin requires API version ${manifest.api_version} but this server supports ${PLUGIN_API_VERSION}`);
+    if (manifest.cloudtak !== undefined) {
+        if (!semver.validRange(manifest.cloudtak)) {
+            throw new Err(400, null, `Invalid ${MANIFEST}: /cloudtak is not a semver range`);
+        }
+
+        if (!semver.satisfies(version, manifest.cloudtak, { includePrerelease: true })) {
+            throw new Err(400, null, `Plugin requires CloudTAK ${manifest.cloudtak} but this server is ${version}`);
+        }
     }
 
     return manifest;

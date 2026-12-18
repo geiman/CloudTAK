@@ -55,10 +55,8 @@ export default class MapServerBasemap extends FeatureServerBasemap {
 
     protected async _buffer(
         z: number, x: number, y: number,
-        opts: ResolvedTileOpts,
+        _opts: ResolvedTileOpts,
     ): Promise<TileBuffer | null> {
-        void opts;
-
         if (this.basemap.type === 'vector') {
             throw new Err(400, null, 'Vector MapServer basemaps cannot be rendered as raster');
         }
@@ -101,7 +99,7 @@ export default class MapServerBasemap extends FeatureServerBasemap {
             ...opts.headers,
             'Content-Type': 'image/png',
             'Content-Length': tile.data.byteLength,
-            'Cache-Control': 'public, max-age=3600',
+            'Cache-Control': this.cacheControl(),
         });
 
         res.write(tile.data);

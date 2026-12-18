@@ -3,9 +3,9 @@
         <NavHeader>
             <template #left>
                 <TablerIconButton
-                    v-if='mode === "editor"'
-                    title='Back to Forms'
-                    @click='closeEditor'
+                    v-if='mode !== "list"'
+                    :title='mode === "response" ? "Back to Responses" : "Back to Forms"'
+                    @click='goBack'
                 >
                     <IconCircleArrowLeft
                         :size='32'
@@ -13,7 +13,7 @@
                     />
                 </TablerIconButton>
                 <div
-                    class='fs-3 fw-bold user-select-none'
+                    class='fs-3 fw-bold user-select-none text-truncate'
                     v-text='title'
                 />
             </template>
@@ -24,34 +24,92 @@
                     @click='openCreate'
                 >
                     <IconPlus
-                        :size='24'
+                        :size='32'
                         stroke='1'
                     />
                 </TablerIconButton>
 
                 <TablerRefreshButton
                     title='Refresh Forms'
-                    :size='24'
+                    :size='32'
                     :loading='loading'
                     @click='listForms'
+                />
+            </template>
+            <template v-else-if='mode === "responses"'>
+                <TablerIconButton
+                    title='New Response'
+                    @click='responses?.openCreate()'
+                >
+                    <IconPlus
+                        :size='32'
+                        stroke='1'
+                    />
+                </TablerIconButton>
+
+                <TablerRefreshButton
+                    title='Refresh Responses'
+                    :size='32'
+                    :loading='responses?.loading ?? false'
+                    @click='responses?.refresh()'
+                />
+            </template>
+            <template v-else-if='mode === "response"'>
+                <TablerRefreshButton
+                    title='Refresh Response'
+                    :size='32'
+                    :loading='response?.loading ?? false'
+                    @click='response?.refresh()'
                 />
             </template>
         </NavHeader>
 
         <div
-            v-if='mode === "editor"'
+            v-if='mode !== "list" && formLoading'
+            class='flex-grow-1 d-flex align-items-center justify-content-center'
+        >
+            <TablerLoading desc='Loading Form' />
+        </div>
+        <div
+            v-else-if='mode !== "list" && formError'
+            class='flex-grow-1 d-flex align-items-center justify-content-center'
+        >
+            <TablerAlert
+                title='Form Error'
+                :err='formError'
+            />
+        </div>
+        <div
+            v-else-if='mode === "editor" && (!formid || editForm)'
             class='flex-grow-1 overflow-auto'
         >
             <div class='forms-editor px-3 py-3'>
                 <FormEditor
+                    :key='formid || "new"'
                     :form='editForm'
                     @saved='onSaved'
                     @cancel='closeEditor'
                 />
             </div>
         </div>
+        <FormResponses
+            v-else-if='mode === "responses" && editForm'
+            :key='editForm.id'
+            ref='responses'
+            :form='editForm'
+            :profile='profile'
+        />
+        <FormResponse
+            v-else-if='mode === "response" && editForm && responseid'
+            :key='`${editForm.id}:${responseid}`'
+            ref='response'
+            :form='editForm'
+            :responseid='responseid'
+            :profile='profile'
+            @deleted='goBack'
+        />
         <div
-            v-else
+            v-else-if='mode === "list"'
             class='flex-grow-1 d-flex flex-column overflow-hidden'
         >
             <div class='px-3 py-2'>
@@ -91,29 +149,21 @@
                     v-else
                     class='table table-hover table-vcenter forms-list'
                 >
-                    <thead>
-                        <tr>
-                            <th>Form</th>
-                            <th class='d-none d-md-table-cell'>
-                                Shared With
-                            </th>
-                            <th class='d-none d-lg-table-cell'>
-                                Author
-                            </th>
-                            <th class='forms-list-date'>
-                                Updated
-                            </th>
-                            <th class='forms-list-actions' />
-                        </tr>
-                    </thead>
+                    <TablerTableHeader
+                        v-model:sort='paging.sort'
+                        v-model:order='paging.order'
+                        v-model:header='header'
+                    >
+                        <th class='forms-list-actions' />
+                    </TablerTableHeader>
                     <tbody>
                         <tr
                             v-for='form in list.items'
                             :key='form.id'
-                            :class='{ "cursor-pointer": isEditable(form) }'
-                            @click='isEditable(form) && openEdit(form)'
+                            class='cursor-pointer'
+                            @click='openResponses(form)'
                         >
-                            <td>
+                            <td v-if='display.name'>
                                 <div class='d-flex align-items-center gap-2'>
                                     <IconForms
                                         :size='18'
@@ -133,7 +183,7 @@
                                     </div>
                                 </div>
                             </td>
-                            <td class='d-none d-md-table-cell'>
+                            <td v-if='display.channels'>
                                 <div
                                     v-if='form.channels.length'
                                     class='d-flex flex-nowrap gap-1'
@@ -155,10 +205,17 @@
                                 >Not Shared</span>
                             </td>
                             <td
-                                class='d-none d-lg-table-cell'
+                                v-if='display.username'
                                 v-text='form.username || "Unknown"'
                             />
-                            <td>
+                            <td v-if='display.created'>
+                                <div v-text='timeDiff(form.created)' />
+                                <div
+                                    class='subheader'
+                                    v-text='form.created'
+                                />
+                            </td>
+                            <td v-if='display.updated'>
                                 <div v-text='timeDiff(form.updated)' />
                                 <div
                                     class='subheader'
@@ -167,26 +224,39 @@
                             </td>
                             <td>
                                 <div
-                                    v-if='isEditable(form)'
                                     class='btn-list flex-nowrap justify-content-end'
                                     @click.stop
                                 >
-                                    <TablerIconButton
-                                        title='Edit Form'
-                                        @click='openEdit(form)'
+                                    <button
+                                        class='btn btn-sm btn-primary'
+                                        title='Fill In Form'
+                                        @click='fillForm = form'
                                     >
-                                        <IconPencil
-                                            :size='18'
-                                            stroke='1'
+                                        <IconWriting
+                                            :size='16'
+                                            stroke='1.5'
+                                            class='me-1'
                                         />
-                                    </TablerIconButton>
-                                    <TablerDelete
-                                        displaytype='icon'
-                                        :size='18'
-                                        label='Delete Form'
-                                        title='Delete Form'
-                                        @delete='deleteForm(form)'
-                                    />
+                                        Fill In
+                                    </button>
+                                    <template v-if='isEditable(form)'>
+                                        <TablerIconButton
+                                            title='Edit Form'
+                                            @click='openEdit(form)'
+                                        >
+                                            <IconPencil
+                                                :size='18'
+                                                stroke='1'
+                                            />
+                                        </TablerIconButton>
+                                        <TablerDelete
+                                            displaytype='icon'
+                                            :size='18'
+                                            label='Delete Form'
+                                            title='Delete Form'
+                                            @delete='deleteForm(form)'
+                                        />
+                                    </template>
                                 </div>
                             </td>
                         </tr>
@@ -198,7 +268,7 @@
                 v-if='!loading && !error && list.total > paging.limit'
                 class='border-top'
             >
-                <TableFooter
+                <TablerTableFooter
                     :limit='paging.limit'
                     :total='list.total'
                     :page='paging.page'
@@ -206,6 +276,14 @@
                 />
             </div>
         </div>
+
+        <FormWizard
+            v-if='fillForm'
+            :forms='[fillForm]'
+            title='New Response'
+            @complete='completeFill'
+            @close='fillForm = undefined'
+        />
     </div>
 </template>
 
@@ -213,23 +291,29 @@
 /**
  * Forms - standalone page for managing the Core Forms that Events and Board
  * Columns use. Lists every Form visible to the user (authored or shared via
- * one of their Channels) and hands creation & editing to FormEditor - only
- * the author or a System Admin can edit or delete a Form.
+ * one of their Channels) - picking one opens its Responses. Creation &
+ * editing is handed to FormEditor - only the author or a System Admin can
+ * edit or delete a Form. The view shown is driven by the route so that a
+ * Form's Responses, each single Response and the editor have shareable URLs.
  */
 
-import { ref, computed, watch, onMounted } from 'vue';
+import { ref, computed, watch, onMounted, useTemplateRef } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 import { server } from '../../std.ts';
 import timeDiff from '../../timediff.ts';
 import type { CoreForm, CoreFormList } from '../../types.ts';
 import GroupManager from '../../base/group.ts';
 import ProfileConfig from '../../base/profile.ts';
 import NavHeader from '../util/NavHeader.vue';
-import TableFooter from '../util/TableFooter.vue';
 import FormEditor from './FormEditor.vue';
+import FormResponses from './FormResponses.vue';
+import FormResponse from './FormResponse.vue';
+import FormWizard from '../CloudTAK/util/FormWizard.vue';
 import {
     IconPlus,
     IconForms,
     IconPencil,
+    IconWriting,
     IconCircleArrowLeft,
 } from '@tabler/icons-vue';
 import {
@@ -240,20 +324,58 @@ import {
     TablerLoading,
     TablerIconButton,
     TablerRefreshButton,
+    TablerTableFooter,
+    TablerTableHeader,
 } from '@tak-ps/vue-tabler';
 
-const mode = ref<'list' | 'editor'>('list');
+const route = useRoute();
+const router = useRouter();
+
+const mode = computed<'list' | 'editor' | 'responses' | 'response'>(() => {
+    if (route.name === 'forms-responses') return 'responses';
+    if (route.name === 'forms-response') return 'response';
+    if (route.name === 'forms-new' || route.name === 'forms-edit') return 'editor';
+    return 'list';
+});
+
+const formid = computed<string | undefined>(() => {
+    return typeof route.params.formid === 'string' ? route.params.formid : undefined;
+});
+
+const responseid = computed<string | undefined>(() => {
+    return typeof route.params.responseid === 'string' ? route.params.responseid : undefined;
+});
+
 const editForm = ref<CoreForm | undefined>();
+const formLoading = ref(false);
+const formError = ref<Error | undefined>();
+const responses = useTemplateRef('responses');
+const response = useTemplateRef('response');
+const fillForm = ref<CoreForm | undefined>();
 
 const loading = ref(true);
 const error = ref<Error | undefined>();
 const list = ref<CoreFormList>({ total: 0, items: [] });
 const paging = ref({
     filter: '',
-    sort: 'name' as 'name' | 'created' | 'updated',
-    order: 'asc' as 'asc' | 'desc',
+    sort: 'name',
+    order: 'asc',
     limit: 50,
     page: 0,
+});
+
+type Header = { name: string; label: string; display: boolean; sortable?: boolean };
+
+const header = ref<Array<Header>>([
+    { name: 'name', label: 'Form', display: true },
+    { name: 'channels', label: 'Shared With', display: true, sortable: false },
+    { name: 'username', label: 'Author', display: true },
+    { name: 'created', label: 'Created', display: false },
+    { name: 'updated', label: 'Updated', display: true },
+]);
+
+const display = computed<Record<string, boolean>>(() => {
+    return Object.fromEntries(header.value.map((h) => [h.name, h.display]));
 });
 
 const profile = ref<{ username?: string; system_admin?: boolean }>({});
@@ -261,10 +383,43 @@ const channels = ref<Map<number, string>>(new Map());
 
 const title = computed<string>(() => {
     if (mode.value === 'list') return 'Forms';
-    return editForm.value ? 'Edit Form' : 'New Form';
+    if (mode.value === 'responses') return editForm.value?.name || 'Responses';
+    if (mode.value === 'response') return editForm.value?.name || 'Response';
+    return formid.value ? 'Edit Form' : 'New Form';
 });
 
-watch(() => paging.value.filter, () => {
+watch(formid, async (id) => {
+    formError.value = undefined;
+
+    if (!id) {
+        editForm.value = undefined;
+        formLoading.value = false;
+        return;
+    }
+
+    if (editForm.value?.id === id) return;
+
+    editForm.value = undefined;
+    formLoading.value = true;
+
+    try {
+        const res = await server.GET('/api/core/form/{:form}', {
+            params: { path: { ':form': id } }
+        });
+
+        if (res.error) throw new Error(res.error.message);
+        if (formid.value !== id) return;
+
+        editForm.value = res.data;
+    } catch (err) {
+        if (formid.value !== id) return;
+        formError.value = err instanceof Error ? err : new Error(String(err));
+    }
+
+    formLoading.value = false;
+}, { immediate: true });
+
+watch(() => [paging.value.filter, paging.value.sort, paging.value.order], () => {
     if (paging.value.page !== 0) paging.value.page = 0;
 });
 
@@ -314,8 +469,8 @@ async function listForms(): Promise<void> {
                     filter: paging.value.filter,
                     limit: paging.value.limit,
                     page: paging.value.page,
-                    sort: paging.value.sort,
-                    order: paging.value.order,
+                    sort: paging.value.sort as 'name' | 'username' | 'created' | 'updated',
+                    order: paging.value.order as 'asc' | 'desc',
                 }
             }
         });
@@ -332,18 +487,35 @@ async function listForms(): Promise<void> {
 }
 
 function openCreate(): void {
-    editForm.value = undefined;
-    mode.value = 'editor';
+    router.push({ name: 'forms-new' });
+}
+
+function openResponses(form: CoreForm): void {
+    editForm.value = form;
+    router.push({ name: 'forms-responses', params: { formid: form.id } });
+}
+
+function completeFill(): void {
+    const form = fillForm.value;
+    fillForm.value = undefined;
+    if (form) openResponses(form);
 }
 
 function openEdit(form: CoreForm): void {
     editForm.value = form;
-    mode.value = 'editor';
+    router.push({ name: 'forms-edit', params: { formid: form.id } });
 }
 
 function closeEditor(): void {
-    mode.value = 'list';
-    editForm.value = undefined;
+    router.push({ name: 'forms' });
+}
+
+function goBack(): void {
+    if (mode.value === 'response' && formid.value) {
+        router.push({ name: 'forms-responses', params: { formid: formid.value } });
+    } else {
+        closeEditor();
+    }
 }
 
 async function onSaved(): Promise<void> {
@@ -385,11 +557,7 @@ async function deleteForm(form: CoreForm): Promise<void> {
     max-width: 400px;
 }
 
-.forms-page .forms-list-date {
-    min-width: 170px;
-}
-
 .forms-page .forms-list-actions {
-    width: 90px;
+    width: 180px;
 }
 </style>

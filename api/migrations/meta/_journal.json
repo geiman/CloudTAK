@@ -1639,6 +1639,62 @@
       "when": 1795582969258,
       "tag": "0233_plugin_manifest",
       "breakpoints": true
+    },
+    {
+      "idx": 234,
+      "version": "7",
+      "when": 1796074581820,
+      "tag": "0234_profile_overlay_parent",
+      "breakpoints": true
+    },
+    {
+      "idx": 235,
+      "version": "7",
+      "when": 1796315570565,
+      "tag": "0235_plugin_setting",
+      "breakpoints": true
+    },
+    {
+      "idx": 236,
+      "version": "7",
+      "when": 1796676128704,
+      "tag": "0236_session_push_token",
+      "breakpoints": true
+    },
+    {
+      "idx": 237,
+      "version": "7",
+      "when": 1796833329069,
+      "tag": "0237_proxy_whitelist_limits",
+      "breakpoints": true
+    },
+    {
+      "idx": 238,
+      "version": "7",
+      "when": 1796921653290,
+      "tag": "0238_plugin_drop_api_version",
+      "breakpoints": true
+    },
+    {
+      "idx": 239,
+      "version": "7",
+      "when": 1797025313178,
+      "tag": "0239_profile_username_canonical",
+      "breakpoints": true
+    },
+    {
+      "idx": 240,
+      "version": "7",
+      "when": 1797086512473,
+      "tag": "0240_scim_group",
+      "breakpoints": true
+    },
+    {
+      "idx": 241,
+      "version": "7",
+      "when": 1797381158427,
+      "tag": "0241_profile_overlay_id_integer",
+      "breakpoints": true
     }
   ]
 }
