@@ -8,6 +8,7 @@ import {
     DeleteObjectsCommand,
 } from '@aws-sdk/client-s3';
 import Flight from './flight.js';
+import ChatControl from '../common/control/chat.js';
 
 const flight = new Flight();
 
@@ -27,17 +28,22 @@ test('GET: api/user', async () => {
         }, true);
 
         res.body.items.forEach((i: {
+            uuid?: string;
             last_login: string;
             created: string;
             updated: string;
-            certificate?: { subject: string; validFrom: string; validTo: string };
+            certificate?: { subject: string; validFrom: string; validTo: string; channels: boolean };
         }) => {
+            assert.match(i.uuid ?? '', /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+            delete i.uuid;
+
             i.last_login = time;
             i.created = time;
             i.updated = time;
 
             assert.ok(i.certificate, 'certificate metadata is returned');
-            assert.deepEqual(Object.keys(i.certificate).sort(), ['subject', 'validFrom', 'validTo']);
+            assert.deepEqual(Object.keys(i.certificate).sort(), ['channels', 'subject', 'validFrom', 'validTo']);
+            assert.equal(i.certificate.channels, false);
             assert.ok(!Number.isNaN(Date.parse(i.certificate.validTo)));
             delete i.certificate;
         });
@@ -136,6 +142,9 @@ test('PATCH: api/user/admin@example.com', async () => {
             },
         }, true);
 
+        assert.match(res.body.uuid, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+        delete res.body.uuid;
+
         res.body.last_login = time;
         res.body.created = time;
         res.body.updated = time;
@@ -151,6 +160,7 @@ test('PATCH: api/user/admin@example.com', async () => {
             updated: time,
             tak_phone: '',
             menu_order: [],
+            icon_favorites: [],
             tak_callsign: 'New Callsign',
             tak_remarks: 'CloudTAK User',
             tak_group: 'Orange',
@@ -166,6 +176,12 @@ test('PATCH: api/user/admin@example.com', async () => {
             display_projection: 'globe',
             display_radiation_dose: 'sieverts',
             display_wakelock: 'Charging',
+            notification_contact: true,
+            notification_import: true,
+            notification_alert: true,
+            notification_medical: true,
+            notification_mission: true,
+            notification_chat: true,
             display_zoom: 'conditional',
             display_style: 'System Default',
             display_coordinate: 'dd',
@@ -192,12 +208,16 @@ test('GET: api/user/admin@example.com', async () => {
             },
         }, true);
 
+        assert.match(res.body.uuid, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+        delete res.body.uuid;
+
         res.body.last_login = time;
         res.body.created = time;
         res.body.updated = time;
 
         assert.ok(res.body.certificate, 'certificate metadata is returned');
-        assert.deepEqual(Object.keys(res.body.certificate).sort(), ['known', 'revoked', 'subject', 'validFrom', 'validTo']);
+        assert.deepEqual(Object.keys(res.body.certificate).sort(), ['channels', 'known', 'revoked', 'subject', 'validFrom', 'validTo']);
+        assert.equal(res.body.certificate.channels, false);
         assert.ok(!Number.isNaN(Date.parse(res.body.certificate.validTo)));
         assert.ok(!('auth' in res.body), 'private key material is never returned');
         delete res.body.certificate;
@@ -209,6 +229,7 @@ test('GET: api/user/admin@example.com', async () => {
             created: time,
             updated: time,
             menu_order: [],
+            icon_favorites: [],
             tak_phone: '',
             tak_callsign: 'New Callsign',
             tak_remarks: 'CloudTAK User',
@@ -225,6 +246,12 @@ test('GET: api/user/admin@example.com', async () => {
             display_projection: 'globe',
             display_radiation_dose: 'sieverts',
             display_wakelock: 'Charging',
+            notification_contact: true,
+            notification_import: true,
+            notification_alert: true,
+            notification_medical: true,
+            notification_mission: true,
+            notification_chat: true,
             display_zoom: 'conditional',
             display_style: 'System Default',
             display_coordinate: 'dd',
@@ -298,14 +325,9 @@ test('DELETE: api/user/:username', async () => {
     await models.Profile.generate({ username, name: 'Erase Me', auth: null, last_login: null });
     await models.ProfileConfig.commit(username, { 'tak::callsign': 'Erase Me' });
     await models.ProfileToken.generate({ username, name: 'Token', token: 'etl.erase' });
-    await models.ProfileChat.generate({
-        username,
-        chatroom: 'Room',
-        sender_callsign: 'Erase Me',
-        sender_uid: 'ANDROID-erase',
-        message_id: 'erase-message',
-        message: 'Personal Message',
-    });
+    const chat = new ChatControl(flight.config!);
+    const room = await chat.direct(await chat.identity(username), { uid: 'ANDROID-peer', callsign: 'Peer' });
+    await chat.send(username, room.id, { body: 'Personal Message' });
     await models.ProfileFile.generate({ username, name: 'file.kml', size: 1 });
 
     const connection = await models.Connection.generate({
@@ -362,11 +384,14 @@ test('DELETE: api/user/:username', async () => {
 
         await assert.rejects(models.Profile.from(username), 'the user no longer exists');
 
-        for (const model of [models.ProfileToken, models.ProfileChat, models.ProfileFile]) {
+        for (const model of [models.ProfileToken, models.ProfileFile, models.ChatroomMember]) {
             assert.equal(await model.count({
                 where: sql`username = ${username}`,
             }), 0);
         }
+
+        assert.equal(await models.ChatMessage.count({ where: sql`chatroom = ${room.id}` }), 0);
+        assert.equal(await models.Chatroom.count({ where: sql`id = ${room.id}` }), 0);
 
         assert.deepEqual(await models.ProfileConfig.from(username), {});
 

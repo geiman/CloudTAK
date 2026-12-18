@@ -4,13 +4,15 @@ import { GenericListOrder } from '@openaddresses/batch-generic';
 import { eq, and } from 'drizzle-orm';
 import Err from '@openaddresses/batch-error';
 import { CoTParser, Feature } from '@tak-ps/node-cot';
+import { StaticCapabilities } from '@tak-ps/etl';
 import Auth, { AuthResourceAccess, hasScope } from '../../common/auth.js';
 import Mapping from '../../common/mapping.js';
 import type { MappingRow } from '../../common/mapping.js';
 import { LayerMapping } from '../../common/schema.js';
 import { LayerMapping_Destination } from '../../common/enums.js';
 import SubmitControl from '../lib/control/submit.js';
-import { connectionChannels } from '../../common/control/tak-channels.js';
+import ConnectionControl from '../../common/control/connection.js';
+import { connectionChannels, connectionMemberChannels } from '../../common/control/tak-channels.js';
 import { archiveCots } from '../lib/control/feature.js';
 import type ConfigStateless from '../config.js';
 
@@ -25,7 +27,7 @@ const SubmitFeature = Type.Object({
 });
 
 const RECORDS = [
-    [LayerMapping_Destination.COREENTITY, 'event'],
+    [LayerMapping_Destination.COREEVENT, 'event'],
     [LayerMapping_Destination.COREDEVICE, 'device'],
 ] as const;
 
@@ -71,6 +73,7 @@ export default async function router(schema: Schema, config: ConfigStateless) {
             features: Type.Array(SubmitFeature),
         }),
         res: ConnectionSubmitResponse,
+        security: Auth.security({ resources: [AuthResourceAccess.CONNECTION, AuthResourceAccess.LAYER] }),
     }, async (req, res) => {
         const errors: Array<Static<typeof SubmitError>> = [];
         const skipped: Array<Static<typeof SubmitSkipped>> = [];
@@ -89,7 +92,12 @@ export default async function router(schema: Schema, config: ConfigStateless) {
             }, req.params.connectionid);
 
             if (!req.headers['content-type']) throw new Err(400, null, 'Content-Type not set');
-            if (connection.readonly) throw new Err(400, null, 'Connection is Read-Only mode');
+            ConnectionControl.assertWritable(connection);
+
+            // 1.0 Layers predate per-Layer permissions so only 1.1 Layers are held to feature:submit
+            if (layer && layer.schema === StaticCapabilities.versions.V1_1 && !hasScope(layer.permissions, 'feature:submit')) {
+                throw new Err(403, null, 'Layer token does not have the feature:submit permission');
+            }
 
             let rows: MappingRow[] = [];
             if (layer) {
@@ -127,6 +135,13 @@ export default async function router(schema: Schema, config: ConfigStateless) {
                     return [];
                 });
 
+            let membership: Promise<Set<number> | null> | undefined;
+            const member = () => membership ??= connectionMemberChannels(config, connection)
+                .catch((err) => {
+                    console.error(`not ok - failed to resolve the Channel membership of Connection ${connection.id}:`, err);
+                    return null;
+                });
+
             const features = req.body.features.map(feature => ({ ...feature, properties: feature.properties ?? {} }));
 
             // A Feature is directed to the single destination of the Mapping it matches
@@ -140,7 +155,7 @@ export default async function router(schema: Schema, config: ConfigStateless) {
                     if (!row || row.destination !== destination) continue;
 
                     try {
-                        await control[kind](connection.id, feature, mapping.render(row, feature), { createOnly: Mapping.createOnly(row), inherit });
+                        await control[kind](connection.id, feature, mapping.render(row, feature), { createOnly: Mapping.createOnly(row), inherit, member });
                         counts[kind]++;
                     } catch (err) {
                         errors.push({ error: err instanceof Error ? err.message : String(err), feature });

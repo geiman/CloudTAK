@@ -1,150 +1,162 @@
 <template>
-    <SlideDownHeader
-        v-model='isOpen'
-        label='Plugin Proxy'
+    <ConfigPage
+        v-model:edit='edit'
+        :loading='loading'
+        :err='err'
+        @save='save'
+        @cancel='fetch'
     >
-        <template #icon>
-            <IconPlug
-                :size='18'
-                stroke='1'
-                color='#6b7990'
-                class='ms-2 me-1'
-            />
-        </template>
-        <template #right>
-            <TablerIconButton
-                v-if='!edit && isOpen'
-                title='Edit'
-                @click.stop='edit = true'
+        <ConfigGroup>
+            <ConfigRow
+                :icon='IconArrowsExchange'
+                title='Plugin Proxy'
+                :description='config["proxy::enabled"]
+                    ? "Plugins can make outbound requests through CloudTAK to the origins below. The image proxy may also reach them when they are private."
+                    : "Plugins cannot make outbound requests through CloudTAK. The image proxy is limited to public origins."'
             >
-                <IconPencil stroke='1' />
-            </TablerIconButton>
-            <div
-                v-else-if='edit && isOpen'
-                class='d-flex gap-1'
-            >
-                <TablerIconButton
-                    color='rgba(var(--tblr-primary-rgb), 0.14)'
-                    title='Save'
-                    @click.stop='save'
-                >
-                    <IconDeviceFloppy
-                        color='rgb(var(--tblr-primary-rgb))'
-                        stroke='1'
-                    />
-                </TablerIconButton>
-                <TablerIconButton
-                    title='Cancel'
-                    @click.stop='edit = false; fetch()'
-                >
-                    <IconX stroke='1' />
-                </TablerIconButton>
-            </div>
-        </template>
-        <div class='col-lg-12 py-2 px-2'>
-            <TablerLoading v-if='loading' />
-            <template v-else>
-                <TablerAlert
-                    v-if='err'
-                    :err='err'
+                <TablerToggle
+                    v-model='config["proxy::enabled"]'
+                    :disabled='!edit'
                 />
+            </ConfigRow>
+        </ConfigGroup>
 
-                <div class='row'>
-                    <div class='col-lg-12'>
-                        <TablerToggle
-                            v-model='config["proxy::enabled"]'
-                            :disabled='!edit'
-                            label='Enable Plugin Proxy'
-                        />
+        <ConfigGroup
+            label='Default Limits'
+            :dimmed='!config["proxy::enabled"]'
+        >
+            <ConfigField
+                v-model='limits.size'
+                :edit='edit'
+                :icon='IconFileDownload'
+                title='Max Response Size'
+                description='Largest upstream response a plugin may receive, up to 25 MB.'
+                type='number'
+                :min='0.001'
+                :max='25'
+                :step='0.1'
+                unit='MB'
+                inline
+            />
+            <ConfigField
+                v-model='limits.timeout'
+                :edit='edit'
+                :icon='IconClock'
+                title='Timeout'
+                description='How long to wait for an upstream response, up to 120 seconds.'
+                type='number'
+                :min='1'
+                :max='120'
+                unit='sec'
+                inline
+            />
+        </ConfigGroup>
 
-                        <template v-if='config["proxy::enabled"]'>
-                            <p class='text-secondary mt-2 mb-2'>
-                                Allow plugins to make outbound requests through CloudTAK. Configure the whitelist as an array of allowed origin URLs. While enabled, whitelisted origins may also be private for the image proxy, which otherwise allows any public origin.
-                            </p>
-
-                            <div class='d-flex align-items-center justify-content-between mb-2'>
-                                <label class='form-label mb-0'>Allowed URLs</label>
-
-                                <TablerIconButton
-                                    v-if='edit'
-                                    title='Add URL'
-                                    @click='addWhitelistEntry()'
-                                >
-                                    <IconPlus
-                                        color='rgb(var(--tblr-primary-rgb))'
-                                        stroke='1'
-                                    />
-                                </TablerIconButton>
-                            </div>
-
-                            <template v-if='config["proxy::whitelist"].length'>
-                                <div
-                                    v-for='(url, index) in config["proxy::whitelist"]'
-                                    :key='index'
-                                    class='d-flex gap-2 align-items-center mb-2'
-                                >
-                                    <div class='flex-grow-1'>
-                                        <TablerInput
-                                            v-model='config["proxy::whitelist"][index]'
-                                            :disabled='!edit'
-                                            :error='validateOptionalProxyURL(url)'
-                                            placeholder='https://api.example.com'
-                                        />
-                                    </div>
-
-                                    <TablerIconButton
-                                        v-if='edit'
-                                        title='Remove URL'
-                                        @click='removeWhitelistEntry(index)'
-                                    >
-                                        <IconTrash
-                                            color='rgb(var(--tblr-danger-rgb))'
-                                            stroke='1'
-                                        />
-                                    </TablerIconButton>
-                                </div>
-                            </template>
-
-                            <TablerNone
-                                v-else
-                                label='No proxy URLs configured'
-                                :create='false'
-                            />
-                        </template>
-                    </div>
-                </div>
+        <ConfigGroup
+            label='Allowed Origins'
+            :description='edit ? "Origins are scheme and host only. Leave size or timeout blank to use the default limits." : ""'
+            :none='origins.length ? "" : "No origins are allowed, so every plugin request is rejected."'
+            :dimmed='!config["proxy::enabled"]'
+        >
+            <template
+                v-if='edit'
+                #actions
+            >
+                <ConfigAdd
+                    title='Add Origin'
+                    @click='addWhitelistEntry()'
+                />
             </template>
-        </div>
-    </SlideDownHeader>
+
+            <ConfigRow
+                v-for='(origin, index) in origins'
+                :key='index'
+                :icon='IconWorld'
+                :title='edit ? "" : origin.url'
+                :description='edit ? "" : limitSummary(origin)'
+            >
+                <template
+                    v-if='edit'
+                    #below
+                >
+                    <div class='d-flex flex-wrap align-items-start gap-2'>
+                        <div class='flex-grow-1 proxy-url'>
+                            <TablerInput
+                                v-model='origin.url'
+                                :error='validateOptionalProxyURL(origin.url)'
+                                placeholder='https://api.example.com'
+                            />
+                        </div>
+                        <div class='d-flex align-items-start gap-2'>
+                            <div class='proxy-limit'>
+                                <TablerInput
+                                    v-model='origin.size'
+                                    type='number'
+                                    :min='0.001'
+                                    :max='25'
+                                    :step='0.1'
+                                    :placeholder='String(limits.size)'
+                                />
+                            </div>
+                            <span class='proxy-unit user-select-none'>MB</span>
+                            <div class='proxy-limit'>
+                                <TablerInput
+                                    v-model='origin.timeout'
+                                    type='number'
+                                    :min='1'
+                                    :max='120'
+                                    :placeholder='String(limits.timeout)'
+                                />
+                            </div>
+                            <span class='proxy-unit user-select-none'>sec</span>
+                        </div>
+                    </div>
+                </template>
+                <ConfigRemove
+                    v-if='edit'
+                    title='Remove Origin'
+                    @click='removeWhitelistEntry(index)'
+                />
+            </ConfigRow>
+        </ConfigGroup>
+    </ConfigPage>
 </template>
 
 <script setup lang="ts">
-import SlideDownHeader from '../../CloudTAK/util/SlideDownHeader.vue';
-import { ref, watch, onMounted } from 'vue';
+import { ref, onMounted } from 'vue';
 import { server } from '../../../std.ts';
 import {
-    TablerLoading,
-    TablerNone,
     TablerInput,
     TablerToggle,
-    TablerIconButton,
-    TablerAlert
 } from '@tak-ps/vue-tabler';
 import {
-    IconPencil,
-    IconDeviceFloppy,
-    IconPlus,
-    IconTrash,
-    IconX,
-    IconPlug
+    IconArrowsExchange,
+    IconFileDownload,
+    IconClock,
+    IconWorld,
 } from '@tabler/icons-vue';
+import ConfigPage from './util/ConfigPage.vue';
+import ConfigGroup from './util/ConfigGroup.vue';
+import ConfigRow from './util/ConfigRow.vue';
+import ConfigField from './util/ConfigField.vue';
+import ConfigAdd from './util/ConfigAdd.vue';
+import ConfigRemove from './util/ConfigRemove.vue';
 
 type ProxyConfig = {
     'proxy::enabled': boolean;
-    'proxy::whitelist': string[];
+    'proxy::whitelist': Array<{
+        origin: string;
+        max_response_bytes?: number;
+        timeout_ms?: number;
+    }>;
+    'proxy::max_response_bytes': number;
+    'proxy::timeout_ms': number;
 }
 
-const isOpen = ref(false);
+type NumberInput = number | string;
+
+const MB = 1024 * 1024;
+
 const loading = ref(false);
 const edit = ref(false);
 const err = ref<Error | null>(null);
@@ -152,14 +164,15 @@ const err = ref<Error | null>(null);
 const config = ref<ProxyConfig>({
     'proxy::enabled': false,
     'proxy::whitelist': [],
+    'proxy::max_response_bytes': MB,
+    'proxy::timeout_ms': 15000,
 });
+
+const limits = ref<{ size: NumberInput; timeout: NumberInput }>({ size: 1, timeout: 15 });
+const origins = ref<Array<{ url: string; size: NumberInput; timeout: NumberInput }>>([]);
 
 onMounted(() => {
-    if (isOpen.value) fetch();
-});
-
-watch(isOpen, (newState) => {
-    if (newState && !edit.value) fetch();
+    fetch();
 });
 
 function validateProxyURL(value: string): string {
@@ -195,12 +208,35 @@ function validateOptionalProxyURL(value: string): string {
     return validateProxyURL(value);
 }
 
+function fromBytes(bytes?: number): NumberInput {
+    return bytes === undefined ? '' : Number((bytes / MB).toFixed(3));
+}
+
+function fromMs(ms?: number): NumberInput {
+    return ms === undefined ? '' : ms / 1000;
+}
+
+function toBytes(size: NumberInput): number | undefined {
+    return size === '' || isNaN(Number(size)) ? undefined : Math.round(Number(size) * MB);
+}
+
+function toMs(timeout: NumberInput): number | undefined {
+    return timeout === '' || isNaN(Number(timeout)) ? undefined : Math.round(Number(timeout) * 1000);
+}
+
+function limitSummary(origin: { size: NumberInput; timeout: NumberInput }): string {
+    const parts: string[] = [];
+    if (origin.size !== '') parts.push(`Up to ${origin.size} MB`);
+    if (origin.timeout !== '') parts.push(`${origin.timeout} sec timeout`);
+    return parts.length ? parts.join(' \u00b7 ') : 'Default limits';
+}
+
 function addWhitelistEntry(): void {
-    config.value['proxy::whitelist'].push('');
+    origins.value.push({ url: '', size: '', timeout: '' });
 }
 
 function removeWhitelistEntry(index: number): void {
-    config.value['proxy::whitelist'].splice(index, 1);
+    origins.value.splice(index, 1);
 }
 
 async function fetch() {
@@ -217,10 +253,23 @@ async function fetch() {
         });
         if (error) throw new Error(error.message);
 
-        config.value['proxy::enabled'] = Boolean(data['proxy::enabled']);
-        config.value['proxy::whitelist'] = Array.isArray(data['proxy::whitelist'])
-            ? data['proxy::whitelist'].map((entry) => String(entry))
-            : [];
+        config.value = {
+            'proxy::enabled': data['proxy::enabled'] ?? false,
+            'proxy::whitelist': data['proxy::whitelist'] ?? [],
+            'proxy::max_response_bytes': data['proxy::max_response_bytes'] ?? MB,
+            'proxy::timeout_ms': data['proxy::timeout_ms'] ?? 15000,
+        };
+
+        limits.value = {
+            size: fromBytes(config.value['proxy::max_response_bytes']),
+            timeout: fromMs(config.value['proxy::timeout_ms']),
+        };
+
+        origins.value = config.value['proxy::whitelist'].map((entry) => ({
+            url: entry.origin,
+            size: fromBytes(entry.max_response_bytes),
+            timeout: fromMs(entry.timeout_ms),
+        }));
     } catch (error) {
         err.value = error instanceof Error ? error : new Error(String(error));
     }
@@ -233,10 +282,27 @@ async function save() {
     err.value = null;
 
     try {
+        const whitelist: ProxyConfig['proxy::whitelist'] = [];
+        for (const entry of origins.value) {
+            const origin = entry.url.trim();
+            if (!origin) continue;
+
+            const max_response_bytes = toBytes(entry.size);
+            const timeout_ms = toMs(entry.timeout);
+
+            whitelist.push({
+                origin,
+                ...(max_response_bytes !== undefined ? { max_response_bytes } : {}),
+                ...(timeout_ms !== undefined ? { timeout_ms } : {}),
+            });
+        }
+
         const { error } = await server.PUT('/api/config', {
             body: {
                 'proxy::enabled': config.value['proxy::enabled'],
-                'proxy::whitelist': config.value['proxy::whitelist'].map((entry) => entry.trim()).filter(Boolean)
+                'proxy::whitelist': whitelist,
+                'proxy::max_response_bytes': toBytes(limits.value.size) ?? MB,
+                'proxy::timeout_ms': toMs(limits.value.timeout) ?? 15000,
             }
         });
         if (error) throw new Error(error.message);
@@ -251,3 +317,18 @@ async function save() {
     loading.value = false;
 }
 </script>
+
+<style scoped>
+.proxy-limit {
+    width: 5.5rem;
+}
+
+.proxy-url {
+    min-width: 14rem;
+}
+
+.proxy-unit {
+    width: 1.75rem;
+    line-height: 2.25rem;
+}
+</style>

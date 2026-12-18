@@ -7,6 +7,7 @@ import type { InferSelectModel } from 'drizzle-orm';
 import type { GeofenceStatus } from '../connection-geofence.js';
 import type { HubClient, ConnStatus, PoolSummary, PresenceMap, SubmitCotsRequest } from '../../../common/hub/index.js';
 import type ConfigStateful from '../../config.js';
+import { toSecondary } from '../location-arbiter.js';
 
 export default class LocalHub implements HubClient {
     config: ConfigStateful;
@@ -45,6 +46,10 @@ export default class LocalHub implements HubClient {
         }
 
         return this.config.conns.status(id);
+    }
+
+    async profileSync(username: string): Promise<void> {
+        this.config.conns.delete(username);
     }
 
     async connectionStatus(ids: Array<number | string>): Promise<Record<string, ConnStatus>> {
@@ -101,18 +106,40 @@ export default class LocalHub implements HubClient {
     }
 
     async submitCots(req: SubmitCotsRequest): Promise<void> {
+        let relay = false;
+        if (req.selfLocation && typeof req.connection === 'string') {
+            const decision = this.config.locationArbiter.decide(req.connection, { ...req.selfLocation, channel: 'post' });
+            if (decision.changed) this.config.conns.sendStatus(req.connection);
+            if (decision.secondary) {
+                for (const cot of req.cots) toSecondary(cot, decision.secondary);
+            } else if (!decision.accept) {
+                // Not an error, the native layer must not retry
+                return;
+            }
+            relay = req.selfLocation.source !== 'none';
+        }
+
         let client = this.config.conns.get(req.connection);
 
-        if (!client && req.ensureProfile && typeof req.connection === 'string') {
+        if (req.ensureProfile && typeof req.connection === 'string') {
             const profile = await this.config.models.Profile.from(req.connection);
 
             if (!profile.auth || !profile.auth.cert || !profile.auth.key) {
                 throw new Err(400, null, 'Profile auth certificate not configured');
             }
 
-            client = await this.config.conns.add(new ProfileConnConfig(this.config, req.connection, profile.auth));
+            const ensured = await this.config.conns.add(new ProfileConnConfig(this.config, req.connection, profile.auth));
 
-            await client.awaitSecure();
+            if (ensured !== client) {
+                client = ensured;
+                await client.awaitSecure();
+            }
+        }
+
+        if (req.confirm) {
+            if (!client?.ready) throw new Err(503, null, 'TAK Connection is not ready');
+            await client.tak.write(req.cots, { stripFlow: true });
+            return;
         }
 
         if (!client) {
@@ -121,12 +148,17 @@ export default class LocalHub implements HubClient {
         }
 
         if (req.write !== false) {
-            client.tak.write(req.cots, { stripFlow: true });
+            void client.tak.write(req.cots, { stripFlow: true });
         }
 
         if (req.broadcast) {
             this.config.conns.cots(client.config, req.cots).catch((err) => {
                 console.error(`Error: Failed to broadcast CoTs for ${req.connection}:`, err);
+            });
+        } else if (relay) {
+            // TAK Server does not echo a CoT to the connection that sent it
+            this.config.conns.cots(client.config, req.cots, { excludeSession: req.selfLocation?.session }).catch((err) => {
+                console.error(`Error: Failed to relay self location for ${req.connection}:`, err);
             });
         }
     }
@@ -198,13 +230,17 @@ export default class LocalHub implements HubClient {
         this.config.etlEvents.featureRefresh(connection);
     }
 
-    async coreEntitySubmit(event: string): Promise<void> {
+    async coreEntitySubmit(entity: string): Promise<void> {
         if (this.config.noconnections) return;
 
         const client = this.config.conns.get(0);
         if (!client || !isCoreEntitySubmitter(client.config)) return;
 
-        await client.config.submitEvents(client.tak, client.api, { event });
+        await client.config.submitEntities(client.tak, client.api, { entity });
+    }
+
+    async groupSync(): Promise<void> {
+        await this.config.groups.sync();
     }
 
     async geofenceRefresh(): Promise<void> {

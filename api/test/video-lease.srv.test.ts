@@ -30,7 +30,7 @@ test('GET: api/video/lease - MediaServer Query', async () => {
 });
 
 let agent: MockAgent;
-let originalDispatcher: any;
+let originalDispatcher: ReturnType<typeof getGlobalDispatcher>;
 let leaseId: number;
 let leasePath: string;
 
@@ -324,7 +324,7 @@ test('GET: api/video/active - SRT feed resolves to hosted lease', async () => {
     });
 
     try {
-        const url = `srt://media-server:8890?streamid=read:${leasePath}`;
+        const url = `srt://media-server:8890/%3Fstreamid=read:${leasePath}`;
         const res = await flight.fetch(`/api/video/active?url=${encodeURIComponent(url)}`, {
             method: 'GET',
             auth: {

@@ -63,6 +63,7 @@
                                 <TablerBadge
                                     v-for='permission in t.permissions'
                                     :key='permission'
+                                    text-color='var(--tblr-body-color)'
                                     class='me-1'
                                 >
                                     <code v-text='permission' />
@@ -93,7 +94,7 @@
             class='position-absolute bottom-0 w-100'
             style='height: 60px;'
         >
-            <TableFooter
+            <TablerTableFooter
                 :limit='paging.limit'
                 :total='list.total'
                 @page='paging.page = $event'
@@ -115,7 +116,6 @@ import { useRoute } from 'vue-router';
 import { server } from '../../../std.ts';
 import type { ETLConnectionTokenList, ETLConnectionToken } from '../../../types.ts';
 import TokenModal from './TokenModal.vue';
-import TableFooter from '../../util/TableFooter.vue';
 import {
     IconPlus,
 } from '@tabler/icons-vue';
@@ -127,6 +127,7 @@ import {
     TablerIconButton,
     TablerRefreshButton,
     TablerNone,
+    TablerTableFooter,
 } from '@tak-ps/vue-tabler';
 
 const route = useRoute();

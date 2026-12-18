@@ -9,7 +9,7 @@ import { StandardResponse, ProfileVideoResponse, ProfileVideoPosition } from '..
 import { sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import ECSVideoControl from '../lib/control/video-service.js';
-import * as Default from '../lib/limits.js';
+import * as Default from '../lib/constants.js';
 
 export default async function router(schema: Schema, config: ConfigStateless) {
     const videoControl = new ECSVideoControl(config);
@@ -29,10 +29,10 @@ export default async function router(schema: Schema, config: ConfigStateless) {
             total: Type.Integer(),
             items: Type.Array(ProfileVideoResponse),
         }),
-
+        security: Auth.security({ token: true }),
     }, async (req, res) => {
         try {
-            const user = await Auth.as_user(config, req, { token: true });
+            const user = await Auth.as_user(config, req);
 
             const list = await config.models.ProfileVideo.list({
                 limit: req.query.limit,

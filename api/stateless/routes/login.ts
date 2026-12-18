@@ -8,11 +8,12 @@ import { LoginResponse, issueSession, refreshSession } from '../lib/user/session
 
 export default async function router(schema: Schema, config: ConfigStateless) {
     await schema.post('/login', {
+        security: [],
         name: 'Create Login',
         group: 'Login',
         body: Type.Object({
             username: Type.String({
-                description: 'Case-Sensitive username, if an email, the client MUST lowercase',
+                description: 'Case-Insensitive username',
             }),
             password: Type.String(),
         }),
@@ -75,6 +76,7 @@ export default async function router(schema: Schema, config: ConfigStateless) {
     });
 
     await schema.post('/login/refresh', {
+        security: [],
         name: 'Refresh Login',
         group: 'Login',
         description: 'Exchange a refresh token for a new login token - the refresh token is single use, a replacement is returned and the session expiry is extended',

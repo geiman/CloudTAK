@@ -7,6 +7,7 @@ import S3 from '../../common/aws/s3.js';
 import Stream from 'node:stream';
 import assetList, { AssetOutput } from '../lib/asset.js';
 import type ConfigStateless from '../config.js';
+import ConnectionControl from '../../common/control/connection.js';
 import { StandardResponse } from '../../common/types.js';
 
 export default async function router(schema: Schema, config: ConfigStateless) {
@@ -21,6 +22,7 @@ export default async function router(schema: Schema, config: ConfigStateless) {
             total: Type.Integer(),
             items: Type.Array(AssetOutput),
         }),
+        security: Auth.security({ resources: [AuthResourceAccess.CONNECTION] }),
     }, async (req, res) => {
         try {
             if (req.params.connectionid === 0) {
@@ -30,7 +32,7 @@ export default async function router(schema: Schema, config: ConfigStateless) {
                     resources: [{ access: AuthResourceAccess.CONNECTION, id: req.params.connectionid }],
                 }, req.params.connectionid);
 
-                if (connection.readonly) throw new Err(400, null, 'Connection is Read-Only mode');
+                ConnectionControl.assertWritable(connection);
             }
 
             const list = await assetList(config, `connection/${String(req.params.connectionid)}/`);
@@ -55,6 +57,7 @@ export default async function router(schema: Schema, config: ConfigStateless) {
             'multipart/form-data': true,
         },
         res: StandardResponse,
+        security: Auth.security({ resources: [AuthResourceAccess.CONNECTION] }),
     }, async (req, res) => {
         try {
             if (req.params.connectionid === 0) {
@@ -66,7 +69,7 @@ export default async function router(schema: Schema, config: ConfigStateless) {
                     ],
                 }, req.params.connectionid);
 
-                if (connection.readonly) throw new Err(400, null, 'Connection is Read-Only mode');
+                ConnectionControl.assertWritable(connection);
             }
 
             const contentType = req.headers['content-type'];
@@ -123,6 +126,7 @@ export default async function router(schema: Schema, config: ConfigStateless) {
             ext: Type.String(),
         }),
         res: StandardResponse,
+        security: Auth.security({ resources: [AuthResourceAccess.CONNECTION] }),
     }, async (req, res) => {
         try {
             if (req.params.connectionid === 0) {
@@ -134,7 +138,7 @@ export default async function router(schema: Schema, config: ConfigStateless) {
                     ],
                 }, req.params.connectionid);
 
-                if (connection.readonly) throw new Err(400, null, 'Connection is Read-Only mode');
+                ConnectionControl.assertWritable(connection);
             }
 
             const file = `${req.params.asset}.${req.params.ext}`;
@@ -168,19 +172,19 @@ export default async function router(schema: Schema, config: ConfigStateless) {
             token: Type.Optional(Type.String()),
             download: Type.Boolean(),
         }),
+        security: Auth.security({ resources: [AuthResourceAccess.CONNECTION], token: true }),
     }, async (req, res) => {
         try {
             if (req.params.connectionid === 0) {
-                await Auth.as_user(config, req, { admin: true, token: true });
+                await Auth.as_user(config, req, { admin: true });
             } else {
                 const { connection } = await Auth.is_connection(config, req, {
-                    token: true,
                     resources: [
                         { access: AuthResourceAccess.CONNECTION, id: req.params.connectionid },
                     ],
                 }, req.params.connectionid);
 
-                if (connection.readonly) throw new Err(400, null, 'Connection is Read-Only mode');
+                ConnectionControl.assertWritable(connection);
             }
 
             if (req.query.download) {

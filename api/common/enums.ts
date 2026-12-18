@@ -32,7 +32,7 @@ export enum Import_Status {
     FAIL = 'Fail',
 }
 
-export enum CoreEntity_Priority {
+export enum CoreEvent_Priority {
     NONE = 'none',
     LOW = 'low',
     MEDIUM = 'medium',
@@ -40,14 +40,23 @@ export enum CoreEntity_Priority {
     CRITICAL = 'critical',
 }
 
-export enum CoreEntityEffect_Status {
+export enum CoreEventEffect_Status {
     TASKED = 'tasked',
     ACTIVE = 'active',
     COMPLETE = 'complete',
     CANCELLED = 'cancelled',
 }
 
-export enum CoreEntityBoardColumn_Type {
+export enum CoreEntityTimeline_Type {
+    COMMENT = 'comment',
+    STATUS = 'status',
+    UNIT = 'unit',
+    LOCATION = 'location',
+    ATTACHMENT = 'attachment',
+    EXTERNAL = 'external',
+}
+
+export enum CoreEventBoardColumn_Type {
     NOMINATED = 'nominated',
     CUSTOM = 'custom',
 }
@@ -126,16 +135,32 @@ export enum VideoLease_SourceType {
 export enum ProfilePaging_Type {
     SMS = 'sms',
     EMAIL = 'email',
-    PUSH = 'push',
 }
 
-// Delivery status of an outgoing chat message (profile_chats.status); only moves forward. Client-only pre-server `sending` state is intentionally absent.
-export enum ProfileChatStatus {
+// Delivery status of an outgoing chat message; only moves forward. Client-only pre-server `sending` state is intentionally absent.
+export enum ChatMessageStatus {
     SENT = 'sent',
     PENDING = 'pending',
     FAILED = 'failed',
     DELIVERED = 'delivered',
     READ = 'read',
+}
+
+export enum ChatroomType {
+    DIRECT = 'direct',
+    GROUP = 'group',
+    BROADCAST = 'broadcast',
+}
+
+export enum ScimGroupDirection {
+    IN = 'IN',
+    OUT = 'OUT',
+    BOTH = 'BOTH',
+}
+
+export enum ChatMemberRole {
+    OWNER = 'owner',
+    MEMBER = 'member',
 }
 
 export enum Profile_Zoom {
@@ -167,6 +192,7 @@ export enum Profile_Coordinate {
     DMS = 'dms',
     MGRS = 'mgrs',
     UTM = 'utm',
+    BNG = 'bng',
 }
 
 export enum Basemap_Format {
@@ -188,7 +214,7 @@ export enum Basemap_Type {
 
 export enum LayerMapping_Destination {
     COREFEATURE = 'CoreFeature',
-    COREENTITY = 'CoreEvent',
+    COREEVENT = 'CoreEvent',
     COREDEVICE = 'CoreDevice',
 }
 

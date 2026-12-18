@@ -1,218 +1,153 @@
 <template>
-    <SlideDownHeader
-        v-model='isOpen'
-        label='Map Settings'
+    <ConfigPage
+        v-model:edit='edit'
+        :loading='loading'
+        :err='err'
+        @save='save'
+        @cancel='fetch'
     >
-        <template #icon>
-            <IconMap
-                :size='18'
-                stroke='1'
-                color='#6b7990'
-                class='ms-2 me-1'
+        <ConfigGroup label='Initial View'>
+            <ConfigField
+                v-model='config["map::center"]'
+                :edit='edit'
+                :icon='IconMapPin'
+                title='Center'
+                description='Where the map opens, as latitude,longitude.'
+                placeholder='Latitude, Longitude'
+                :error='validateLatLng(config["map::center"])'
+                mono
             />
-        </template>
-        <template #right>
-            <TablerIconButton
-                v-if='!edit && isOpen'
-                title='Edit'
-                @click.stop='edit = true'
+            <ConfigField
+                v-model='config["map::zoom"]'
+                :edit='edit'
+                :icon='IconZoomIn'
+                title='Zoom'
+                type='number'
+                inline
+            />
+            <ConfigField
+                v-model='config["map::pitch"]'
+                :edit='edit'
+                :icon='IconAngle'
+                title='Pitch'
+                type='number'
+                inline
+            />
+            <ConfigField
+                v-model='config["map::bearing"]'
+                :edit='edit'
+                :icon='IconCompass'
+                title='Bearing'
+                type='number'
+                inline
+            />
+        </ConfigGroup>
+
+        <ConfigGroup label='Defaults'>
+            <ConfigRow
+                :icon='IconMap'
+                title='Default Basemap'
             >
-                <IconPencil stroke='1' />
-            </TablerIconButton>
-            <div
-                v-else-if='edit && isOpen'
-                class='d-flex gap-1'
+                <template #below>
+                    <BasemapSelect
+                        v-model='config["map::basemap"]'
+                        :disabled='!edit'
+                    />
+                </template>
+            </ConfigRow>
+            <ConfigRow
+                :icon='IconMountain'
+                title='Default Terrain'
             >
-                <TablerIconButton
-                    color='rgba(var(--tblr-primary-rgb), 0.14)'
-                    title='Save'
-                    @click.stop='save'
-                >
-                    <IconDeviceFloppy
-                        color='rgb(var(--tblr-primary-rgb))'
+                <template #below>
+                    <BasemapSelect
+                        v-model='config["map::terrain"]'
+                        type='raster-dem'
+                        no-value-label='No Default Terrain'
+                        :disabled='!edit'
+                    />
+                </template>
+            </ConfigRow>
+        </ConfigGroup>
+
+        <ConfigGroup
+            label='Favourite Basemaps'
+            description='Up to three basemaps offered as quick picks.'
+            :none='favs.length ? "" : "No favourite basemaps."'
+        >
+            <template
+                v-if='edit && favs.length < 3'
+                #actions
+            >
+                <ConfigAdd
+                    title='Add Favourite'
+                    @click='favs.push({ id: null, name: "", image: "" })'
+                />
+            </template>
+
+            <ConfigRow
+                v-for='(fav, i) in favs'
+                :key='i'
+                :title='edit ? "" : fav.name'
+            >
+                <template #icon>
+                    <img
+                        v-if='fav.image'
+                        :src='fav.image'
+                        :alt='fav.name'
+                        class='fav-preview rounded-circle'
+                    >
+                    <IconPhoto
+                        v-else
+                        :size='32'
                         stroke='1'
                     />
-                </TablerIconButton>
-                <TablerIconButton
-                    title='Cancel'
-                    @click.stop='edit = false; fetch()'
+                </template>
+                <template
+                    v-if='edit'
+                    #below
                 >
-                    <IconX stroke='1' />
-                </TablerIconButton>
-            </div>
-        </template>
-        <div class='col-lg-12 py-2 px-2'>
-            <TablerLoading v-if='loading' />
-            <template v-else>
-                <TablerAlert
-                    v-if='err'
-                    :err='err'
+                    <BasemapSelect v-model='fav.id' />
+                    <TablerUploadLogo
+                        v-model='fav.image'
+                        :input-id='`basemap-fav-image-${i}`'
+                        label='Preview Image (PNG)'
+                    />
+                </template>
+                <ConfigRemove
+                    v-if='edit'
+                    title='Remove Favourite'
+                    @click='favs.splice(i, 1)'
                 />
-                <div class='row'>
-                    <div class='col-lg-12'>
-                        <TablerInput
-                            v-model='config[`map::center`]'
-                            label='Initial Map Center (<lat>,<lng>)'
-                            placeholder='Latitude, Longitude'
-                            :error='validateLatLng(config[`map::center`])'
-                            :disabled='!edit'
-                        />
-                    </div>
-                    <div class='col-lg-12'>
-                        <TablerInput
-                            v-model='config[`map::zoom`]'
-                            label='Initial Map Zoom'
-                            :disabled='!edit'
-                        />
-                    </div>
-                    <div class='col-lg-12'>
-                        <TablerInput
-                            v-model='config[`map::pitch`]'
-                            label='Initial Map Pitch'
-                            :disabled='!edit'
-                        />
-                    </div>
-                    <div class='col-lg-12'>
-                        <TablerInput
-                            v-model='config[`map::bearing`]'
-                            label='Initial Map Bearing'
-                            :disabled='!edit'
-                        />
-                    </div>
-                    <div class='col-lg-12 mt-3'>
-                        <label class='form-label'>Default Basemap</label>
-                        <BasemapSelect
-                            v-model='config[`map::basemap`]'
-                            :disabled='!edit'
-                        />
-                    </div>
-                    <div class='col-lg-12 mt-3'>
-                        <label class='form-label'>Default Terrain</label>
-                        <BasemapSelect
-                            v-model='config[`map::terrain`]'
-                            type='raster-dem'
-                            no-value-label='No Default Terrain'
-                            :disabled='!edit'
-                        />
-                    </div>
-                    <div class='col-lg-12 mt-3'>
-                        <label class='form-label'>Favourite Basemaps</label>
-
-                        <TablerNone
-                            v-if='!favs.length'
-                            :compact='true'
-                            :create='false'
-                            label='No Favourite Basemaps'
-                        />
-
-                        <div class='d-flex flex-column gap-2'>
-                            <template
-                                v-for='(fav, i) in favs'
-                                :key='i'
-                            >
-                                <StandardItem
-                                    v-if='!edit'
-                                    class='d-flex align-items-center'
-                                >
-                                    <div class='icon-wrapper d-flex align-items-center justify-content-center rounded-circle bg-black bg-opacity-25 ms-2 my-2 overflow-hidden'>
-                                        <img
-                                            v-if='fav.image'
-                                            :src='fav.image'
-                                            :alt='fav.name'
-                                            class='fav-preview'
-                                        >
-                                        <IconPhoto
-                                            v-else
-                                            :size='24'
-                                            stroke='1'
-                                        />
-                                    </div>
-
-                                    <div class='ms-3 flex-grow-1 fav-content'>
-                                        <span class='fw-semibold'>{{ fav.name }}</span>
-                                    </div>
-                                </StandardItem>
-
-                                <StandardItem
-                                    v-else
-                                    class='px-3 py-2'
-                                >
-                                    <div class='d-flex align-items-center mb-2'>
-                                        <div class='fw-semibold'>
-                                            Favourite {{ i + 1 }}
-                                        </div>
-                                        <div class='ms-auto'>
-                                            <TablerIconButton
-                                                title='Remove Favourite'
-                                                @click='favs.splice(i, 1)'
-                                            >
-                                                <IconTrash
-                                                    :size='20'
-                                                    stroke='1'
-                                                />
-                                            </TablerIconButton>
-                                        </div>
-                                    </div>
-
-                                    <BasemapSelect
-                                        v-model='fav.id'
-                                        :disabled='!edit'
-                                    />
-
-                                    <TablerUploadLogo
-                                        v-model='fav.image'
-                                        :input-id='`basemap-fav-image-${i}`'
-                                        label='Preview Image (PNG)'
-                                        :disabled='!edit'
-                                    />
-                                </StandardItem>
-                            </template>
-
-                            <button
-                                v-if='edit && favs.length < 3'
-                                class='btn btn-secondary w-100'
-                                @click='favs.push({ id: null, name: "", image: "" })'
-                            >
-                                <IconPlus
-                                    :size='20'
-                                    stroke='1'
-                                />
-                                <span class='mx-2'>Add Favourite</span>
-                            </button>
-                        </div>
-                    </div>
-                </div>
-            </template>
-        </div>
-    </SlideDownHeader>
+            </ConfigRow>
+        </ConfigGroup>
+    </ConfigPage>
 </template>
 
 <script setup lang="ts">
-import SlideDownHeader from '../../CloudTAK/util/SlideDownHeader.vue';
-import StandardItem from '../../CloudTAK/util/StandardItem.vue';
-import { ref, watch, onMounted } from 'vue';
+import { ref, onMounted } from 'vue';
 import { server } from '../../../std.ts';
 import { validateLatLng } from '../../../utils/validators.ts';
 import BasemapSelect from '../../util/BasemapSelect.vue';
 import {
-    TablerLoading,
-    TablerInput,
-    TablerIconButton,
-    TablerAlert,
-    TablerNone,
-    TablerUploadLogo
+    TablerUploadLogo,
 } from '@tak-ps/vue-tabler';
 import {
-    IconPencil,
-    IconDeviceFloppy,
+    IconMapPin,
+    IconZoomIn,
+    IconAngle,
+    IconCompass,
+    IconMap,
+    IconMountain,
     IconPhoto,
-    IconPlus,
-    IconTrash,
-    IconX,
-    IconMap
 } from '@tabler/icons-vue';
+import ConfigPage from './util/ConfigPage.vue';
+import ConfigGroup from './util/ConfigGroup.vue';
+import ConfigRow from './util/ConfigRow.vue';
+import ConfigField from './util/ConfigField.vue';
+import ConfigAdd from './util/ConfigAdd.vue';
+import ConfigRemove from './util/ConfigRemove.vue';
 
-const isOpen = ref<boolean>(false);
 const loading = ref<boolean>(false);
 const edit = ref<boolean>(false);
 const err = ref<Error | null>(null);
@@ -242,11 +177,7 @@ type BasemapFavDraft = {
 const favs = ref<Array<BasemapFavDraft>>([]);
 
 onMounted(() => {
-     if (isOpen.value) fetch();
-});
-
-watch(isOpen, (newState) => {
-    if (newState && !edit.value) fetch();
+     fetch();
 });
 
 async function fetch() {
@@ -334,12 +265,8 @@ async function save() {
 
 <style scoped>
 .fav-preview {
-    width: 100%;
-    height: 100%;
+    width: 2rem;
+    height: 2rem;
     object-fit: cover;
-}
-
-.fav-content {
-    min-width: 0;
 }
 </style>

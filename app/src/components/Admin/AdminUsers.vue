@@ -89,7 +89,7 @@
                 class='table-responsive pb-5'
             >
                 <table class='table card-table table-hover table-vcenter datatable'>
-                    <TableHeader
+                    <TablerTableHeader
                         v-model:sort='paging.sort'
                         v-model:order='paging.order'
                         v-model:header='header'
@@ -124,10 +124,10 @@
                                                     v-text='user.username'
                                                 />
                                             </div>
-                                            <CertificateBadge
-                                                class='ms-auto'
-                                                :certificate='user.certificate'
-                                            />
+                                            <div class='ms-auto d-flex align-items-center gap-2'>
+                                                <CertificateChannelsBadge :certificate='user.certificate' />
+                                                <CertificateBadge :certificate='user.certificate' />
+                                            </div>
                                         </div>
                                         <div
                                             v-else-if='h.name === "last_login"'
@@ -161,7 +161,7 @@
                 class='position-absolute bottom-0 w-100'
                 style='height: 61px;'
             >
-                <TableFooter
+                <TablerTableFooter
                     :limit='paging.limit'
                     :total='list.total'
                     @page='paging.page = $event'
@@ -177,10 +177,9 @@ import { useRouter } from 'vue-router';
 import { server, stdclick } from '../../std.ts';
 import timeDiff from '../../timediff.ts';
 import type { User, UserList } from '../../types.ts';
-import TableHeader from '../util/TableHeader.vue'
-import TableFooter from '../util/TableFooter.vue'
 import StatusDot from '../util/StatusDot.vue';
 import CertificateBadge from '../util/CertificateBadge.vue';
+import CertificateChannelsBadge from '../util/CertificateChannelsBadge.vue';
 import SearchSortFilter from '../CloudTAK/util/SearchSortFilter.vue';
 import {
     IconLetterCase,
@@ -193,7 +192,9 @@ import {
     TablerNone,
     TablerAlert,
     TablerLoading,
-    TablerRefreshButton
+    TablerRefreshButton,
+    TablerTableHeader,
+    TablerTableFooter,
 } from '@tak-ps/vue-tabler';
 
 const router = useRouter();

@@ -1,6 +1,5 @@
 import DataTransform from './transform.ts';
 import { isZipFile } from './sniff.ts';
-import { rimraf } from 'rimraf';
 import { randomUUID } from 'node:crypto';
 import { Upload } from '@aws-sdk/lib-storage';
 import { EventEmitter } from 'node:events';
@@ -15,6 +14,8 @@ import { pipeline } from 'node:stream/promises';
 import { CoTParser, DataPackage, Iconset, Basemap } from '@tak-ps/node-cot';
 import { createImportResult } from './api.ts';
 import { fetch } from '@tak-ps/node-safeurl';
+import { gpxGen } from './togeojson/index.ts';
+import type { LineString, Point } from 'geojson';
 
 const SHAPEFILE_SIDECAR_EXTENSIONS = new Set(['.dbf', '.prj', '.qix', '.sbn', '.sbx', '.shx']);
 
@@ -70,13 +71,13 @@ export default class Worker extends EventEmitter {
                 await this.processFile(local);
             }
 
-            if (local) await rimraf(local.tmpdir);
+            if (local) await fs.promises.rm(local.tmpdir, { recursive: true, force: true });
 
             this.emit('success');
         } catch (err) {
             console.error(`import: ${this.msg.job.id} Error: `, err);
 
-            if (local) await rimraf(local.tmpdir);
+            if (local) await fs.promises.rm(local.tmpdir, { recursive: true, force: true });
 
             this.emit('error', err);
         }
@@ -212,7 +213,7 @@ export default class Worker extends EventEmitter {
                 indexes.push(file);
             } else {
                 if (base === 'MANIFEST.xml') continue;
-                if (['.png', '.xml'].includes(extLower)) continue;
+                if (['.png', '.svg', '.xml'].includes(extLower)) continue;
                 if (SHAPEFILE_SIDECAR_EXTENSIONS.has(extLower) && shapefileBases.has(fileBase)) continue;
 
                 const raw = path.resolve(pkg.path, './raw/', file);
@@ -252,10 +253,14 @@ export default class Worker extends EventEmitter {
         local: LocalMessage,
         transformLocal: LocalMessage = local,
     ): Promise<void> {
+        if (local.ext.toLowerCase() === '.gpx') {
+            return await this.processGPX(local);
+        }
+
         if (local.ext.toLowerCase() === '.xml') {
             try {
                 const xml = fs.readFileSync(local.raw, 'utf-8');
-                await Basemap.parse(xml);
+                Basemap.parse(xml);
 
                 return await this.processBasemap(xml);
             } catch (err) {
@@ -317,6 +322,82 @@ export default class Worker extends EventEmitter {
     }
 
     /**
+     * Imports a GPX file as CoT features that are saved to the user's profile and broadcast
+     * to their connected clients - Tracks & Routes become TAK Routes, Waypoints become Points
+     *
+     * @param local - Local File Information Object
+     */
+    async processGPX(local: LocalMessage): Promise<void> {
+        const folder = path.parse(local.name).name.replace(/\//g, '');
+
+        let imported = 0;
+
+        for (const feat of gpxGen(fs.readFileSync(local.raw, 'utf-8'))) {
+            const { coordinateProperties: _coordinateProperties, links: _links, ...properties } = feat.properties ?? {};
+
+            const geometries: Array<Point | LineString> = feat.geometry.type === 'MultiLineString'
+                ? feat.geometry.coordinates.map(coordinates => ({ type: 'LineString', coordinates }))
+                : [feat.geometry];
+
+            for (const [i, geometry] of geometries.entries()) {
+                const norm = await CoTParser.normalize_geojson({
+                    id: randomUUID(),
+                    type: 'Feature',
+                    properties,
+                    geometry,
+                });
+
+                const name = typeof properties.name === 'string' && properties.name ? properties.name : folder;
+                norm.properties.callsign = geometries.length > 1 ? `${name} (${i + 1})` : name;
+
+                for (const key of ['desc', 'cmt']) {
+                    const value = properties[key];
+                    if (typeof value === 'string' && value) {
+                        norm.properties.remarks = value;
+                        break;
+                    }
+                }
+
+                if (geometry.type === 'LineString') {
+                    norm.properties.type = 'b-m-r';
+                    norm.properties.how = 'm-g';
+                }
+
+                const url = new URL(`/api/profile/feature`, this.msg.api);
+                url.searchParams.append('broadcast', String(true));
+                const res = await fetch(url, {
+                    safeUrlAllow: [this.msg.api],
+                    method: 'PUT',
+                    headers: {
+                        'Authorization': `Bearer ${jwt.sign({ access: 'user', email: this.msg.job.username }, this.msg.secret)}`,
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({
+                        ...norm,
+                        path: `/${folder}/`,
+                    }),
+                });
+
+                if (!res.ok) {
+                    console.error(await res.text());
+                    continue;
+                }
+
+                const feature = await res.json() as ProfileFeature;
+                await createImportResult(this.msg, {
+                    name: norm.properties.callsign,
+                    type: 'Feature',
+                    type_id: String(feature.id),
+                });
+
+                imported++;
+            }
+        }
+
+        if (!imported) throw new Error(`No Tracks, Routes or Waypoints could be imported from ${local.name}`);
+    }
+
+    /**
      * XML Files are typeically TAK Native documents describing how to import data into TAK
      * This function processes the XML file, determines the type and processes it accordingly
      *
@@ -338,7 +419,7 @@ export default class Worker extends EventEmitter {
         pkg: DataPackage,
     ): Promise<void> {
         try {
-            const iconset = await Iconset.parse(xml);
+            const iconset = Iconset.parse(xml);
 
             const check = await fetch(new URL(`/api/iconset/${iconset.uid}`, this.msg.api), {
                 safeUrlAllow: [this.msg.api],
@@ -384,6 +465,9 @@ export default class Worker extends EventEmitter {
                     lookup.set(path.parse(file).base, file);
                 }
 
+                const icon_url = new URL(`/api/iconset/${iconset.uid}/icon`, this.msg.api);
+                icon_url.searchParams.append('regen', 'false');
+
                 for (const icon of iconset.icons()) {
                     const ext = path.parse(icon.name).ext;
 
@@ -397,7 +481,7 @@ export default class Worker extends EventEmitter {
                         continue;
                     }
 
-                    const icon_req = await fetch(new URL(`/api/iconset/${iconset.uid}/icon`, this.msg.api), {
+                    const icon_req = await fetch(icon_url, {
                         safeUrlAllow: [this.msg.api],
                         method: 'POST',
                         headers: {
@@ -414,6 +498,16 @@ export default class Worker extends EventEmitter {
 
                     if (!icon_req.ok) console.error(await icon_req.text());
                 }
+
+                const regen_req = await fetch(new URL(`/api/iconset/${iconset.uid}/regen`, this.msg.api), {
+                    safeUrlAllow: [this.msg.api],
+                    method: 'POST',
+                    headers: {
+                        Authorization: `Bearer ${jwt.sign({ access: 'user', email: this.msg.job.username }, this.msg.secret)}`,
+                    },
+                });
+
+                if (!regen_req.ok) console.error(`Iconset ${iconset.name} (${iconset.uid}) - Failed to regenerate spritesheet: ${await regen_req.text()}`);
             }
         } catch (err) {
             console.log(`Import: ${this.msg.job.id} - Is not an Iconset:`, err instanceof Error ? err.message : String(err));
@@ -424,7 +518,7 @@ export default class Worker extends EventEmitter {
         xml: string,
     ): Promise<void> {
         try {
-            const basemap = await Basemap.parse(xml);
+            const basemap = Basemap.parse(xml);
             const json = basemap.to_json();
             const format = this.normalizeBasemapFormat(json.tileType);
 

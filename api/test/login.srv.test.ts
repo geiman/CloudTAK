@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert';
+import { X509Certificate } from 'node:crypto';
+import type { TLSSocket } from 'node:tls';
+import { sql } from 'drizzle-orm';
 import Flight from './flight.js';
 
 const flight = new Flight();
@@ -60,6 +63,43 @@ test('POST: api/login', async () => {
     } catch (err) {
         assert.ifError(err);
     }
+});
+
+test('POST: api/login - username is case insensitive', async () => {
+    const before = await flight.config!.models.Profile.count();
+
+    const res = await flight.fetch('/api/login', {
+        method: 'POST',
+        body: {
+            username: ' Admin@Example.COM',
+            password: 'password123',
+        },
+    }, true);
+
+    assert.equal(res.body.email, 'admin@example.com');
+    assert.equal(res.body.access, 'admin');
+    assert.equal(await flight.config!.models.Profile.count(), before);
+
+    const login = await flight.fetch('/api/login', {
+        method: 'GET',
+        auth: { bearer: res.body.token },
+    }, true);
+
+    assert.deepEqual(login.body, {
+        access: 'admin',
+        email: 'admin@example.com',
+    });
+
+    const user = await flight.fetch('/api/user/ADMIN@example.com', {
+        method: 'GET',
+        auth: { bearer: res.body.token },
+    }, true);
+
+    assert.equal(user.body.username, 'admin@example.com');
+
+    await assert.rejects(flight.config!.pg.execute(sql`
+        INSERT INTO profile (username) VALUES ('Mixed@example.com')
+    `));
 });
 
 test('GET: api/login - certificate revoked on the TAK Server', async () => {
@@ -133,6 +173,55 @@ test('GET: api/login - certificate revoked on the TAK Server', async () => {
         access: 'admin',
         email: 'admin@example.com',
     });
+});
+
+test('api/login - certificate rejected by a TAK Server that hides the exception', async () => {
+    const login = await flight.fetch('/api/login', {
+        method: 'POST',
+        auth: { bearer: flight.token.admin },
+        body: { username: 'admin@example.com', password: 'password123' },
+    }, true);
+
+    const before = (await flight.config!.models.Profile.from('admin@example.com')).auth!.cert;
+    const rejected = new X509Certificate(before).fingerprint256;
+
+    flight.tak.mockMarti.unshift(async (request, response) => {
+        if (request.method !== 'GET' || request.url !== '/Marti/api/version') return false;
+        if ((request.socket as TLSSocket).getPeerCertificate().fingerprint256 !== rejected) return false;
+
+        response.statusCode = 500;
+        response.setHeader('Content-Type', 'text/html');
+        response.write('<!doctype html><html lang="en"><head><title>HTTP Status 500 – Internal Server Error</title></head><body><h1>HTTP Status 500 – Internal Server Error</h1></body></html>');
+        response.end();
+        return true;
+    });
+
+    try {
+        const res = await flight.fetch('/api/login', {
+            method: 'GET',
+            auth: { bearer: login.body.token },
+        }, false);
+
+        assert.equal(res.status, 401);
+        assert.deepEqual(res.body, {
+            status: 401,
+            message: 'Certificate was rejected by the TAK Server',
+            messages: [],
+        });
+
+        const relogin = await flight.fetch('/api/login', {
+            method: 'POST',
+            auth: { bearer: flight.token.admin },
+            body: { username: 'admin@example.com', password: 'password123' },
+        }, true);
+
+        assert.ok(relogin.body.token);
+
+        const after = (await flight.config!.models.Profile.from('admin@example.com')).auth!.cert;
+        assert.notEqual(after, before);
+    } finally {
+        flight.tak.mockMarti.shift();
+    }
 });
 
 flight.landing();

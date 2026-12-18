@@ -1,162 +1,101 @@
 <template>
-    <SlideDownHeader
-        v-model='isOpen'
-        label='Media Server'
+    <ConfigPage
+        v-model:edit='edit'
+        :loading='loading'
+        :err='err'
+        @save='save'
+        @cancel='fetch'
     >
-        <template #icon>
-            <IconVideo
-                :size='18'
-                stroke='1'
-                color='#6b7990'
-                class='ms-2 me-1'
+        <ConfigGroup>
+            <ConfigField
+                v-model='config["media::internal_url"]'
+                :edit='edit'
+                :icon='IconServer'
+                title='Internal Media URL'
+                description='Used by CloudTAK for service-to-service media API calls.'
+                placeholder='http://media:9997'
+                :error='validateOptionalURL(config["media::internal_url"])'
+                mono
             />
-        </template>
-        <template #right>
-            <TablerIconButton
-                v-if='!edit && isOpen'
-                title='Edit'
-                @click.stop='edit = true'
+            <ConfigField
+                v-model='config["media::public_url"]'
+                :edit='edit'
+                :icon='IconWorld'
+                title='Public Media URL'
+                description='Used for browser-facing playback URLs and lease metadata.'
+                placeholder='https://video.example.com'
+                :error='validateOptionalURL(config["media::public_url"])'
+                mono
+            />
+            <ConfigField
+                v-model='config["video::legacy_uploader_username"]'
+                :edit='edit'
+                :icon='IconUser'
+                title='Legacy Video Uploader Username'
+                description='Dedicated non-admin CloudTAK profile used when publishing RTSP, RTMP, or SRT feeds through the legacy TAK video endpoint.'
+                placeholder='video-uploader@example.com'
+            />
+        </ConfigGroup>
+
+        <ConfigGroup
+            label='Trusted Proxy Sources'
+            description='Hostnames or origins (scheme + host + optional port) of video proxy sources on private networks that should bypass SSRF protection when creating a video lease proxy.'
+            :none='config["media::proxy::allow"].length ? "" : "No trusted proxy sources configured."'
+        >
+            <template
+                v-if='edit'
+                #actions
             >
-                <IconPencil stroke='1' />
-            </TablerIconButton>
-            <div
-                v-else-if='edit && isOpen'
-                class='d-flex gap-1'
-            >
-                <TablerIconButton
-                    color='rgba(var(--tblr-primary-rgb), 0.14)'
-                    title='Save'
-                    @click.stop='save'
-                >
-                    <IconDeviceFloppy
-                        color='rgb(var(--tblr-primary-rgb))'
-                        stroke='1'
-                    />
-                </TablerIconButton>
-                <TablerIconButton
-                    title='Cancel'
-                    @click.stop='edit = false; fetch()'
-                >
-                    <IconX stroke='1' />
-                </TablerIconButton>
-            </div>
-        </template>
-        <div class='col-lg-12 py-2 px-2'>
-            <TablerLoading v-if='loading' />
-            <template v-else>
-                <TablerAlert
-                    v-if='err'
-                    :err='err'
+                <ConfigAdd
+                    title='Add Source'
+                    @click='addProxyAllowEntry()'
                 />
-                <div class='row'>
-                    <div class='col-lg-12'>
-                        <TablerInput
-                            v-model='config["media::internal_url"]'
-                            :disabled='!edit'
-                            :error='validateOptionalURL(config["media::internal_url"])'
-                            label='Internal Media URL'
-                            description='Used by CloudTAK for service-to-service media API calls.'
-                            placeholder='http://media:9997'
-                        />
-                    </div>
-                    <div class='col-lg-12 mt-3'>
-                        <TablerInput
-                            v-model='config["media::public_url"]'
-                            :disabled='!edit'
-                            :error='validateOptionalURL(config["media::public_url"])'
-                            label='Public Media URL'
-                            description='Used for browser-facing playback URLs and lease metadata.'
-                            placeholder='https://video.example.com'
-                        />
-                    </div>
-                    <div class='col-lg-12 mt-3'>
-                        <TablerInput
-                            v-model='config["video::legacy_uploader_username"]'
-                            :disabled='!edit'
-                            label='Legacy Video Uploader Username'
-                            description='Dedicated non-admin CloudTAK profile used when publishing RTSP, RTMP, or SRT feeds through the legacy TAK video endpoint.'
-                            placeholder='video-uploader@example.com'
-                        />
-                    </div>
-                    <div class='col-lg-12 mt-3'>
-                        <div class='d-flex align-items-center justify-content-between mb-2'>
-                            <label class='form-label mb-0'>Trusted Proxy Sources</label>
-
-                            <TablerIconButton
-                                v-if='edit'
-                                title='Add Source'
-                                @click='addProxyAllowEntry()'
-                            >
-                                <IconPlus
-                                    color='rgb(var(--tblr-primary-rgb))'
-                                    stroke='1'
-                                />
-                            </TablerIconButton>
-                        </div>
-                        <p class='text-secondary'>
-                            Hostnames or origins (scheme + host + optional port) of video proxy sources on private
-                            networks that should bypass SSRF protection when creating a video lease proxy.
-                        </p>
-
-                        <template v-if='config["media::proxy::allow"].length'>
-                            <div
-                                v-for='(host, index) in config["media::proxy::allow"]'
-                                :key='index'
-                                class='d-flex gap-2 align-items-center mb-2'
-                            >
-                                <div class='flex-grow-1'>
-                                    <TablerInput
-                                        v-model='config["media::proxy::allow"][index]'
-                                        :disabled='!edit'
-                                        placeholder='camera.internal or http://10.0.0.5:8554'
-                                    />
-                                </div>
-
-                                <TablerIconButton
-                                    v-if='edit'
-                                    title='Remove Source'
-                                    @click='removeProxyAllowEntry(index)'
-                                >
-                                    <IconTrash
-                                        color='rgb(var(--tblr-danger-rgb))'
-                                        stroke='1'
-                                    />
-                                </TablerIconButton>
-                            </div>
-                        </template>
-
-                        <TablerNone
-                            v-else
-                            label='No trusted proxy sources configured'
-                            :create='false'
-                        />
-                    </div>
-                </div>
             </template>
-        </div>
-    </SlideDownHeader>
+
+            <ConfigRow
+                v-for='(host, index) in config["media::proxy::allow"]'
+                :key='index'
+                :icon='IconShieldCheck'
+                :title='edit ? "" : host'
+            >
+                <template
+                    v-if='edit'
+                    #below
+                >
+                    <TablerInput
+                        v-model='config["media::proxy::allow"][index]'
+                        placeholder='camera.internal or http://10.0.0.5:8554'
+                    />
+                </template>
+                <ConfigRemove
+                    v-if='edit'
+                    title='Remove Source'
+                    @click='removeProxyAllowEntry(index)'
+                />
+            </ConfigRow>
+        </ConfigGroup>
+    </ConfigPage>
 </template>
 
 <script setup lang="ts">
-import SlideDownHeader from '../../CloudTAK/util/SlideDownHeader.vue';
-import { ref, watch, onMounted } from 'vue';
+import { ref, onMounted } from 'vue';
 import { server } from '../../../std.ts';
 import { validateURL } from '../../../utils/validators.ts';
 import {
-    TablerLoading,
-    TablerNone,
     TablerInput,
-    TablerIconButton,
-    TablerAlert
 } from '@tak-ps/vue-tabler';
 import {
-    IconPencil,
-    IconDeviceFloppy,
-    IconPlus,
-    IconTrash,
-    IconX,
-    IconVideo
+    IconServer,
+    IconShieldCheck,
+    IconUser,
+    IconWorld,
 } from '@tabler/icons-vue';
+import ConfigPage from './util/ConfigPage.vue';
+import ConfigGroup from './util/ConfigGroup.vue';
+import ConfigRow from './util/ConfigRow.vue';
+import ConfigField from './util/ConfigField.vue';
+import ConfigAdd from './util/ConfigAdd.vue';
+import ConfigRemove from './util/ConfigRemove.vue';
 
 interface MediaConfig {
     'media::url': string;
@@ -166,7 +105,6 @@ interface MediaConfig {
     'media::proxy::allow': string[];
 }
 
-const isOpen = ref<boolean>(false);
 const loading = ref<boolean>(false);
 const edit = ref<boolean>(false);
 const err = ref<Error | null>(null);
@@ -193,11 +131,7 @@ function removeProxyAllowEntry(index: number): void {
 }
 
 onMounted(() => {
-     if (isOpen.value) void fetch();
-});
-
-watch(isOpen, (newState) => {
-    if (newState && !edit.value) void fetch();
+     void fetch();
 });
 
 async function fetch(): Promise<void> {

@@ -1,6 +1,6 @@
-import fs from 'node:fs';
+import { version } from '../../common/version.js';
 import { Static, Type } from '@sinclair/typebox';
-import { X509Certificate } from 'crypto';
+import { certificateMetadata } from '../lib/certificate.js';
 import Schema from '@openaddresses/batch-schema';
 import Err from '@openaddresses/batch-error';
 import Auth, { AuthUserAccess } from '../../common/auth.js';
@@ -10,12 +10,11 @@ import { ServerResponse } from '../../common/types.js';
 import UserControl from '../lib/control/user.js';
 import { TAKAPI, APIAuthCertificate, APIAuthPassword } from '@tak-ps/node-tak';
 
-const pkg = JSON.parse(String(fs.readFileSync(new URL('../../package.json', import.meta.url))));
-
 export default async function router(schema: Schema, config: ConfigStateless) {
     const userControl = new UserControl(config);
 
     await schema.get('/server', {
+        security: Auth.security({ optional: true }),
         name: 'Get Server',
         group: 'Server',
         description: 'Get Server',
@@ -29,7 +28,7 @@ export default async function router(schema: Schema, config: ConfigStateless) {
                     connection_status: 'dead',
                     connection: true,
                     name: 'Default Server',
-                    version: pkg.version,
+                    version,
                     created: new Date().toISOString(),
                     updated: new Date().toISOString(),
                     url: '',
@@ -51,14 +50,13 @@ export default async function router(schema: Schema, config: ConfigStateless) {
                     const response: Static<typeof ServerResponse> = {
                         status: 'configured',
                         connection_status: connectionStatus,
-                        version: pkg.version,
+                        version,
                         ...config.server,
                         auth,
                     };
 
                     if (config.server.auth.cert && config.server.auth.key) {
-                        const { validFrom, validTo, subject } = new X509Certificate(config.server.auth.cert);
-                        response.certificate = { validFrom, validTo, subject };
+                        response.certificate = certificateMetadata(config.server.auth.cert);
                     }
 
                     res.json(response);
@@ -68,7 +66,7 @@ export default async function router(schema: Schema, config: ConfigStateless) {
                         status: 'configured',
                         connection_status: connectionStatus,
                         connection: config.server.connection,
-                        version: pkg.version,
+                        version,
                         name: config.server.name,
                         created: config.server.created,
                         updated: config.server.updated,
@@ -107,6 +105,7 @@ export default async function router(schema: Schema, config: ConfigStateless) {
             })),
         }),
         res: ServerResponse,
+        security: Auth.security({ optional: true }),
     }, async (req, res) => {
         try {
             if (config.server.auth.key && config.server.auth.cert) {
@@ -164,14 +163,13 @@ export default async function router(schema: Schema, config: ConfigStateless) {
             const response: Static<typeof ServerResponse> = {
                 status: 'configured',
                 connection_status: connectionStatus,
-                version: pkg.version,
+                version,
                 ...config.server,
                 auth,
             };
 
             if (config.server.auth.cert && config.server.auth.key) {
-                const { validFrom, validTo, subject } = new X509Certificate(config.server.auth.cert);
-                response.certificate = { validFrom, validTo, subject };
+                response.certificate = certificateMetadata(config.server.auth.cert);
             }
 
             res.json(response);

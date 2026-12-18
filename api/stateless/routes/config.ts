@@ -1,16 +1,14 @@
 import { Type, Static } from '@sinclair/typebox';
 import Schema from '@openaddresses/batch-schema';
-import { GenerateUpsert } from '@openaddresses/batch-generic';
 import ProfileControl, { DefaultUnits } from '../lib/control/profile.js';
+import ScimControl from '../lib/control/scim.js';
 import Err from '@openaddresses/batch-error';
 import Auth from '../../common/auth.js';
 import type ConfigStateless from '../config.js';
 import { FullConfig } from '../../common/types.js';
-import { FullConfigDefaults } from '../../common/defaults.js';
+import { PublicConfigKeys, UserConfigKeys, GeofenceConfigKeys } from '../../common/defaults.js';
 import { vpcAddresses } from '../lib/aws/lambda.js';
 import process from 'node:process';
-
-export { FullConfigDefaults };
 
 function withMediaFallback(
     values: Partial<Static<typeof FullConfig>>,
@@ -27,87 +25,12 @@ function withMediaFallback(
     return values;
 }
 
-// Allows Unauthenticated Access to these Config Keys
-export const PublicConfigKeys: (keyof Static<typeof FullConfig>)[] = [
-    'media::url',
-    'media::public_url',
-    'login::signup',
-    'login::forgot',
-    'login::name',
-    'login::username',
-    'login::brand::enabled',
-    'login::brand::logo',
-    'login::background::enabled',
-    'login::background::color',
-    'login::logo',
-    'oidc::enabled',
-    'oidc::enforced',
-    'oidc::name',
-    'oidc::discovery',
-    'oidc::logo',
-    'passkey::enabled',
-];
-
-// Allow Authenticated but Non-Admin Access to these Config Keys
-export const UserConfigKeys: (keyof Static<typeof FullConfig>)[] = [
-    'notification::enabled',
-    'notification::email::enabled',
-    'notification::email::service',
-    'notification::sms::enabled',
-    'notification::sms::service',
-    'notification::push::enabled',
-    'notification::push::service',
-    'map::center',
-    'map::pitch',
-    'map::bearing',
-    'map::zoom',
-    'map::basemap',
-    'map::basemap::favs',
-    'map::terrain',
-    'group::Yellow',
-    'group::Cyan',
-    'group::Green',
-    'group::Red',
-    'group::Purple',
-    'group::Orange',
-    'group::Blue',
-    'group::Magenta',
-    'group::White',
-    'group::Maroon',
-    'group::Dark Blue',
-    'group::Teal',
-    'group::Dark Green',
-    'group::Brown',
-    'external::applications',
-    'core::event::types'];
-
-const GeofenceConfigKeys = new Set<keyof Static<typeof FullConfig>>([
-    'geofence::enabled',
-    'geofence::url',
-    'geofence::password',
-]);
-
-function serializeConfigValue<K extends keyof Static<typeof FullConfig>>(
-    key: K,
-    value: Static<typeof FullConfig>[K],
-): string {
-    const schema = FullConfig.properties[key] as any;
-
-    if (schema.type === 'array' || schema.type === 'object') {
-        return JSON.stringify(value);
-    }
-
-    if (Array.isArray(schema.anyOf) && schema.anyOf.some((entry: any) => entry.type === 'array' || entry.type === 'object')) {
-        return JSON.stringify(value);
-    }
-
-    return String(value);
-}
-
 export default async function router(schema: Schema, config: ConfigStateless) {
     const profileControl = new ProfileControl(config);
+    const scimControl = new ScimControl(config);
 
     await schema.get('/config', {
+        security: Auth.security({ optional: true }),
         name: 'Get Config',
         group: 'Config',
         description: 'Get Config',
@@ -138,12 +61,17 @@ export default async function router(schema: Schema, config: ConfigStateless) {
         description: 'Update Config Key/Values',
         body: Type.Partial(FullConfig),
         res: Type.Partial(FullConfig),
+        security: Auth.security({ admin: true }),
     }, async (req, res) => {
         try {
-            await Auth.as_user(config, req, { admin: true });
+            await Auth.as_user(config, req);
 
             const updatedKeys = Object.keys(req.body) as (keyof Static<typeof FullConfig>)[];
             const refreshGeofence = updatedKeys.some(key => GeofenceConfigKeys.has(key));
+
+            const groups = updatedKeys.some(key => key === 'scim::enabled' || key.startsWith('scim::group::'))
+                ? await scimControl.groupState()
+                : undefined;
 
             if (req.body['login::token::expiry'] !== undefined || req.body['login::refresh::expiry'] !== undefined) {
                 const expiry = await config.models.Setting.typedMany({
@@ -194,12 +122,7 @@ export default async function router(schema: Schema, config: ConfigStateless) {
                     return { key, value: null };
                 }
 
-                await config.models.Setting.generate({
-                    key: key,
-                    value: serializeConfigValue(key, req.body[key] as Static<typeof FullConfig>[typeof key]),
-                }, {
-                    upsert: GenerateUpsert.UPDATE,
-                });
+                await config.models.Setting.typedSet(key, req.body[key] as Static<typeof FullConfig>[typeof key]);
 
                 return {
                     key,
@@ -207,11 +130,17 @@ export default async function router(schema: Schema, config: ConfigStateless) {
                 };
             }))).forEach((k) => {
                 if (k.status === 'rejected') return;
-                return final[k.value.key as keyof Static<typeof FullConfig>] = k.value.value as any;
+                return final[k.value.key as keyof Static<typeof FullConfig>] = k.value.value as never;
             });
 
             if (refreshGeofence) {
                 await config.hub.geofenceRefresh();
+            }
+
+            if (groups !== undefined && await scimControl.groupState() !== groups) {
+                await config.hub.groupSync().catch((err) => {
+                    console.error('not ok - failed to sync TAK Server Groups:', err);
+                });
             }
 
             res.json(final);
@@ -236,6 +165,7 @@ export default async function router(schema: Schema, config: ConfigStateless) {
     });
 
     await schema.get('/config/login', {
+        security: [],
         name: 'Login Config',
         group: 'Config',
         description: 'Return Login Config',
@@ -306,6 +236,7 @@ export default async function router(schema: Schema, config: ConfigStateless) {
     });
 
     await schema.get('/config/tiles', {
+        security: [],
         name: 'Tile Config',
         group: 'Config',
         description: 'Return Tile Config',

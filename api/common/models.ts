@@ -1,7 +1,8 @@
 import Modeler, { Pool } from '@openaddresses/batch-generic';
 import CoreDevice from './models/CoreDevice.js';
 import CoreEntity from './models/CoreEntity.js';
-import CoreEntityBoardEvent from './models/CoreEntityBoardEvent.js';
+import CoreEventBoardEvent from './models/CoreEventBoardEvent.js';
+import CoreEntityTimeline from './models/CoreEntityTimeline.js';
 import CoreForm from './models/CoreForm.js';
 import CoreFormResponse from './models/CoreFormResponse.js';
 import Data from './models/Data.js';
@@ -11,11 +12,19 @@ import Basemap from './models/Basemap.js';
 import MissionTemplate from './models/MissionTemplate.js';
 import MissionTemplateLog from './models/MissionTemplateLog.js';
 import Setting from './models/Setting.js';
-import ProfileChat from './models/ProfileChat.js';
 import ProfileConfig from './models/ProfileConfig.js';
+import Profile from './models/Profile.js';
+import ProfileSession from './models/ProfileSession.js';
 import ProfilePasskey from './models/ProfilePasskey.js';
 import ProfileFile from './models/ProfileFile.js';
 import Icon from './models/Icon.js';
+import Iconset from './models/Iconset.js';
+import Plugin from './models/Plugin.js';
+import Chatroom from './models/Chatroom.js';
+import ChatroomMember from './models/ChatroomMember.js';
+import ChatMessage from './models/ChatMessage.js';
+import PluginSetting from './models/PluginSetting.js';
+import ScimGroup from './models/ScimGroup.js';
 import * as pgtypes from './schema.js';
 
 export default class Models {
@@ -25,20 +34,20 @@ export default class Models {
     Data: Data;
     Server: Modeler<typeof pgtypes.Server>;
 
-    Channel: Modeler<typeof pgtypes.Channel>;
 
     CoreDevice: CoreDevice;
     CoreEntity: CoreEntity;
-    CoreEntityBoard: Modeler<typeof pgtypes.CoreEntityBoard>;
-    CoreEntityBoardColumn: Modeler<typeof pgtypes.CoreEntityBoardColumn>;
-    CoreEntityBoardEvent: CoreEntityBoardEvent;
-    CoreEntityAssignment: Modeler<typeof pgtypes.CoreEntityAssignment>;
-    CoreEntityEffect: Modeler<typeof pgtypes.CoreEntityEffect>;
+    CoreEventBoard: Modeler<typeof pgtypes.CoreEventBoard>;
+    CoreEventBoardColumn: Modeler<typeof pgtypes.CoreEventBoardColumn>;
+    CoreEventBoardEvent: CoreEventBoardEvent;
+    CoreEventAssignment: Modeler<typeof pgtypes.CoreEventAssignment>;
+    CoreEventEffect: Modeler<typeof pgtypes.CoreEventEffect>;
+    CoreEntityTimeline: CoreEntityTimeline;
     CoreForm: CoreForm;
     CoreFormChannel: Modeler<typeof pgtypes.CoreFormChannel>;
     CoreFormColumn: Modeler<typeof pgtypes.CoreFormColumn>;
     CoreFormResponse: CoreFormResponse;
-    CoreEntityResponse: Modeler<typeof pgtypes.CoreEntityResponse>;
+    CoreEventResponse: Modeler<typeof pgtypes.CoreEventResponse>;
 
     Connection: Modeler<typeof pgtypes.Connection>;
     ConnectionToken: Modeler<typeof pgtypes.ConnectionToken>;
@@ -51,16 +60,22 @@ export default class Models {
     MissionTemplate: MissionTemplate;
     MissionTemplateLog: MissionTemplateLog;
 
-    Profile: Modeler<typeof pgtypes.Profile>;
+    Plugin: Plugin;
+    PluginSetting: PluginSetting;
+    ScimGroup: ScimGroup;
+
+    Profile: Profile;
     ProfileConfig: ProfileConfig;
-    ProfileChat: ProfileChat;
+    Chatroom: Chatroom;
+    ChatroomMember: ChatroomMember;
+    ChatMessage: ChatMessage;
     ProfileToken: Modeler<typeof pgtypes.ProfileToken>;
     ProfileInterest: Modeler<typeof pgtypes.ProfileInterest>;
     ProfileFeature: Modeler<typeof pgtypes.ProfileFeature>;
     ProfileOverlay: Modeler<typeof pgtypes.ProfileOverlay>;
     ProfileFile: ProfileFile;
     ProfilePaging: Modeler<typeof pgtypes.ProfilePaging>;
-    ProfileSession: Modeler<typeof pgtypes.ProfileSession>;
+    ProfileSession: ProfileSession;
     ProfilePasskey: ProfilePasskey;
     ProfileVideo: Modeler<typeof pgtypes.ProfileVideo>;
 
@@ -68,7 +83,7 @@ export default class Models {
 
     Integration: Modeler<typeof pgtypes.Integration>;
 
-    Iconset: Modeler<typeof pgtypes.Iconset>;
+    Iconset: Iconset;
     Icon: Icon;
 
     Errors: Modeler<typeof pgtypes.Errors>;
@@ -79,20 +94,22 @@ export default class Models {
     LayerOutgoing: Modeler<typeof pgtypes.LayerOutgoing>;
 
     constructor(pg: Pool<typeof pgtypes>) {
-        this.Channel = new Modeler(pg, pgtypes.Channel);
         this.CoreDevice = new CoreDevice(pg);
         this.CoreEntity = new CoreEntity(pg);
-        this.CoreEntityBoard = new Modeler(pg, pgtypes.CoreEntityBoard);
-        this.CoreEntityBoardColumn = new Modeler(pg, pgtypes.CoreEntityBoardColumn);
-        this.CoreEntityBoardEvent = new CoreEntityBoardEvent(pg);
-        this.CoreEntityAssignment = new Modeler(pg, pgtypes.CoreEntityAssignment);
-        this.CoreEntityEffect = new Modeler(pg, pgtypes.CoreEntityEffect);
+        this.CoreEventBoard = new Modeler(pg, pgtypes.CoreEventBoard);
+        this.CoreEventBoardColumn = new Modeler(pg, pgtypes.CoreEventBoardColumn);
+        this.CoreEventBoardEvent = new CoreEventBoardEvent(pg);
+        this.CoreEventAssignment = new Modeler(pg, pgtypes.CoreEventAssignment);
+        this.CoreEventEffect = new Modeler(pg, pgtypes.CoreEventEffect);
+        this.CoreEntityTimeline = new CoreEntityTimeline(pg);
         this.CoreForm = new CoreForm(pg);
         this.CoreFormChannel = new Modeler(pg, pgtypes.CoreFormChannel);
         this.CoreFormColumn = new Modeler(pg, pgtypes.CoreFormColumn);
         this.CoreFormResponse = new CoreFormResponse(pg);
-        this.CoreEntityResponse = new Modeler(pg, pgtypes.CoreEntityResponse);
-        this.ProfileChat = new ProfileChat(pg);
+        this.CoreEventResponse = new Modeler(pg, pgtypes.CoreEventResponse);
+        this.Chatroom = new Chatroom(pg);
+        this.ChatroomMember = new ChatroomMember(pg);
+        this.ChatMessage = new ChatMessage(pg);
         this.Icon = new Icon(pg);
 
         this.Errors = new Modeler(pg, pgtypes.Errors);
@@ -105,7 +122,11 @@ export default class Models {
         this.MissionTemplate = new MissionTemplate(pg);
         this.MissionTemplateLog = new MissionTemplateLog(pg);
 
-        this.Profile = new Modeler(pg, pgtypes.Profile);
+        this.Plugin = new Plugin(pg);
+        this.PluginSetting = new PluginSetting(pg);
+        this.ScimGroup = new ScimGroup(pg);
+
+        this.Profile = new Profile(pg);
         this.ProfileConfig = new ProfileConfig(pg);
         this.ProfileToken = new Modeler(pg, pgtypes.ProfileToken);
         this.ProfileFile = new ProfileFile(pg);
@@ -114,7 +135,7 @@ export default class Models {
         this.ProfileOverlay = new Modeler(pg, pgtypes.ProfileOverlay);
         this.ProfileVideo = new Modeler(pg, pgtypes.ProfileVideo);
         this.ProfilePaging = new Modeler(pg, pgtypes.ProfilePaging);
-        this.ProfileSession = new Modeler(pg, pgtypes.ProfileSession);
+        this.ProfileSession = new ProfileSession(pg);
         this.ProfilePasskey = new ProfilePasskey(pg);
         this.Basemap = new Basemap(pg);
         this.Import = new Import(pg);
@@ -125,7 +146,7 @@ export default class Models {
         this.ConnectionFeature = new Modeler(pg, pgtypes.ConnectionFeature);
         this.Integration = new Modeler(pg, pgtypes.Integration);
         this.Data = new Data(pg);
-        this.Iconset = new Modeler(pg, pgtypes.Iconset);
+        this.Iconset = new Iconset(pg);
         this.Layer = new Layer(pg);
         this.LayerIncoming = new Modeler(pg, pgtypes.LayerIncoming);
         this.LayerMapping = new Modeler(pg, pgtypes.LayerMapping);

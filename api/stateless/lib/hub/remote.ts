@@ -107,6 +107,10 @@ export default class RemoteHub implements HubClient {
         return res.status;
     }
 
+    async profileSync(username: string): Promise<void> {
+        await this.#call('/profile/sync', { username });
+    }
+
     async connectionStatus(ids: Array<number | string>): Promise<Record<string, ConnStatus>> {
         return await this.#call('/connection/status', { ids });
     }
@@ -176,8 +180,12 @@ export default class RemoteHub implements HubClient {
         await this.#call('/feature/refresh', { connection });
     }
 
-    async coreEntitySubmit(event: string): Promise<void> {
-        await this.#call(`/core/event/${encodeURIComponent(event)}`, {});
+    async coreEntitySubmit(entity: string): Promise<void> {
+        await this.#call(`/core/entity/${encodeURIComponent(entity)}`, {});
+    }
+
+    async groupSync(): Promise<void> {
+        await this.#call('/group/sync', {});
     }
 
     async geofenceRefresh(): Promise<void> {

@@ -15,7 +15,7 @@ async function runOnce(): Promise<void> {
     }
 
     const url = new URL('/api/config', apiUrl);
-    url.searchParams.set('keys', 'retention::enabled,retention::connection-feature::enabled,retention::chat::enabled,retention::import::enabled,retention::feature::enabled');
+    url.searchParams.set('keys', 'retention::enabled,retention::connection-feature::enabled,retention::chat::enabled,retention::import::enabled,retention::feature::enabled,retention::event::enabled');
 
     const res = await fetch(url, {
         headers: {
@@ -69,11 +69,11 @@ if (process.argv.includes('--run-once')) {
     }, { timezone: process.env.TZ || 'UTC' });
 
     process.on('SIGTERM', () => {
-        task.stop();
+        void task.stop();
         process.exit(0);
     });
     process.on('SIGINT', () => {
-        task.stop();
+        void task.stop();
         process.exit(0);
     });
 

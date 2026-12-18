@@ -6,6 +6,9 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 
 const milsymbolBrowserBundle = path.resolve(import.meta.dirname, 'node_modules/milsymbol/dist/milsymbol.js');
 
+// Video.js 10 custom elements used in templates - keep in sync with VideoPlayer.vue
+const videoJsElements = new Set(['live-video-player', 'live-video-skin']);
+
 /**
  * Vite compiles `?worker&url` bundles (Atlas + MapLibre workers) and their
  * chunks in a separate build it never records in `manifest.json`, so the
@@ -62,11 +65,18 @@ function precacheWorkerAssetsPlugin(): Plugin {
 
 export default defineConfig(({ mode }) => {
     return {
+        tsconfig: path.resolve(import.meta.dirname, './tsconfig.json'),
         define: {
             'import.meta.env.HASH': JSON.stringify(Math.random().toString(36).substring(2, 15)),
         },
         plugins: [
-            vue(),
+            vue({
+                template: {
+                    compilerOptions: {
+                        isCustomElement: (tag) => videoJsElements.has(tag),
+                    },
+                },
+            }),
             precacheWorkerAssetsPlugin(),
             {
                 name: 'configure-server',
@@ -101,6 +111,7 @@ export default defineConfig(({ mode }) => {
                 '@tak-ps/cloudtak': path.resolve(import.meta.dirname, './plugin.ts'),
                 '@': path.resolve(import.meta.dirname, './src'),
                 '@cloudtak/api-types': path.resolve(import.meta.dirname, '../api/derived-types.d.ts'),
+                '@cloudtak/tiles-types': path.resolve(import.meta.dirname, '../tasks/pmtiles/derived-types.d.ts'),
             }
         },
         build: {
@@ -124,6 +135,9 @@ export default defineConfig(({ mode }) => {
         },
         server: {
             port: 8080,
+            watch: {
+                ignored: ['**/src-tauri/**'],
+            },
             proxy: {
                 '/api': {
                     ws: true,

@@ -3,8 +3,8 @@ import Modeler, { GenericList, GenericListInput } from '@openaddresses/batch-gen
 import { Static } from '@sinclair/typebox';
 import { CoreFormResponseResponse } from '../types.js';
 import { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
-import { CoreFormResponse, CoreEntityResponse } from '../schema.js';
-import { SQL, is, sql, eq, asc, desc } from 'drizzle-orm';
+import { CoreFormResponse, CoreEventResponse } from '../schema.js';
+import { SQL, is, sql, eq, and, inArray, asc, desc } from 'drizzle-orm';
 
 export default class CoreFormResponseModel extends Modeler<typeof CoreFormResponse> {
     constructor(
@@ -13,14 +13,14 @@ export default class CoreFormResponseModel extends Modeler<typeof CoreFormRespon
         super(pool, CoreFormResponse);
     }
 
-    async augmented_from(id: unknown | SQL<unknown>): Promise<Static<typeof CoreFormResponseResponse>> {
+    async augmented_from(id: unknown): Promise<Static<typeof CoreFormResponseResponse>> {
         const SubTable = this.pool
             .select({
-                response: CoreEntityResponse.response,
+                response: CoreEventResponse.response,
                 events: sql`JSON_AGG(core_entity_response.event ORDER BY core_entity_response.event)`.as('events'),
             })
-            .from(CoreEntityResponse)
-            .groupBy(CoreEntityResponse.response)
+            .from(CoreEventResponse)
+            .groupBy(CoreEventResponse.response)
             .as('events');
 
         const pgres = await this.pool
@@ -47,11 +47,11 @@ export default class CoreFormResponseModel extends Modeler<typeof CoreFormRespon
 
         const SubTable = this.pool
             .select({
-                response: CoreEntityResponse.response,
+                response: CoreEventResponse.response,
                 events: sql`JSON_AGG(core_entity_response.event ORDER BY core_entity_response.event)`.as('events'),
             })
-            .from(CoreEntityResponse)
-            .groupBy(CoreEntityResponse.response)
+            .from(CoreEventResponse)
+            .groupBy(CoreEventResponse.response)
             .as('events');
 
         const pgres = await this.pool
@@ -79,6 +79,68 @@ export default class CoreFormResponseModel extends Modeler<typeof CoreFormRespon
                     };
                 }),
             };
+        }
+    }
+
+    /** List Responses submitted against a Form and/or linked to a Core Event */
+    async filtered(query: Omit<GenericListInput, 'where'> & {
+        form?: string;
+        event?: string;
+    }): Promise<GenericList<Static<typeof CoreFormResponseResponse>>> {
+        const { form, event, ...list } = query;
+
+        const where: SQL[] = [];
+
+        if (form !== undefined) {
+            where.push(sql`form = ${form}`);
+        }
+
+        if (event !== undefined) {
+            where.push(sql`EXISTS (
+                SELECT 1
+                FROM core_entity_response
+                WHERE core_entity_response.response = core_form_response.id
+                AND core_entity_response.event = ${event}
+            )`);
+        }
+
+        return await this.augmented_list({
+            ...list,
+            where: where.length ? sql.join(where, sql` AND `) : undefined,
+        });
+    }
+
+    /** The subset of the given Forms that a Core Event has a linked Response for */
+    async answered(forms: string[], event: string): Promise<Set<string>> {
+        const pgres = await this.pool
+            .select({ form: CoreFormResponse.form })
+            .from(CoreFormResponse)
+            .innerJoin(CoreEventResponse, eq(CoreEventResponse.response, CoreFormResponse.id))
+            .where(and(
+                inArray(CoreFormResponse.form, forms),
+                eq(CoreEventResponse.event, event),
+            ));
+
+        return new Set(pgres.map(r => r.form));
+    }
+
+    async update(id: string, input: {
+        response: Record<string, unknown>;
+    }) {
+        return await this.commit(id, {
+            ...input,
+            updated: sql`Now()`,
+        });
+    }
+
+    /** Replace the Core Events a Response is linked to */
+    async setEvents(response: string, events: string[]): Promise<void> {
+        await this.pool.delete(CoreEventResponse)
+            .where(eq(CoreEventResponse.response, response));
+
+        if (events.length > 0) {
+            await this.pool.insert(CoreEventResponse)
+                .values(events.map(event => ({ event, response })));
         }
     }
 }

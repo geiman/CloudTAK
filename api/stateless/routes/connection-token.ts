@@ -2,12 +2,13 @@ import { Type } from '@sinclair/typebox';
 import Err from '@openaddresses/batch-error';
 import Auth, { AuthUser } from '../../common/auth.js';
 import type ConfigStateless from '../config.js';
+import ConnectionControl from '../../common/control/connection.js';
 import jwt from 'jsonwebtoken';
 import { sql } from 'drizzle-orm';
 import { ConnectionToken } from '../../common/schema.js';
 import Schema from '@openaddresses/batch-schema';
 import { StandardResponse, CreateConnectionTokenResponse, ConnectionTokenResponse } from '../../common/types.js';
-import * as Default from '../lib/limits.js';
+import * as Default from '../lib/constants.js';
 import LayerControl from '../../common/control/layer.js';
 
 export default async function router(schema: Schema, config: ConfigStateless) {
@@ -34,11 +35,9 @@ export default async function router(schema: Schema, config: ConfigStateless) {
         }),
     }, async (req, res) => {
         try {
-            const { connection } = await Auth.is_connection(config, req, {
-                resources: [],
-            }, req.params.connectionid);
+            const { connection } = await Auth.is_connection(config, req, {}, req.params.connectionid);
 
-            if (connection.readonly) throw new Err(400, null, 'Connection is Read-Only mode');
+            ConnectionControl.assertWritable(connection);
 
             const list = await config.models.ConnectionToken.list({
                 limit: req.query.limit,
@@ -73,11 +72,9 @@ export default async function router(schema: Schema, config: ConfigStateless) {
         res: CreateConnectionTokenResponse,
     }, async (req, res) => {
         try {
-            const { auth, connection } = await Auth.is_connection(config, req, {
-                resources: [],
-            }, req.params.connectionid);
+            const { auth, connection } = await Auth.is_connection(config, req, {}, req.params.connectionid);
 
-            if (connection.readonly) throw new Err(400, null, 'Connection is Read-Only mode');
+            ConnectionControl.assertWritable(connection);
 
             LayerControl.validatePermissions(req.body.permissions);
 
@@ -112,11 +109,9 @@ export default async function router(schema: Schema, config: ConfigStateless) {
         res: StandardResponse,
     }, async (req, res) => {
         try {
-            const { connection } = await Auth.is_connection(config, req, {
-                resources: [],
-            }, req.params.connectionid);
+            const { connection } = await Auth.is_connection(config, req, {}, req.params.connectionid);
 
-            if (connection.readonly) throw new Err(400, null, 'Connection is Read-Only mode');
+            ConnectionControl.assertWritable(connection);
 
             LayerControl.validatePermissions(req.body.permissions);
 
@@ -145,11 +140,9 @@ export default async function router(schema: Schema, config: ConfigStateless) {
         res: StandardResponse,
     }, async (req, res) => {
         try {
-            const { connection } = await Auth.is_connection(config, req, {
-                resources: [],
-            }, req.params.connectionid);
+            const { connection } = await Auth.is_connection(config, req, {}, req.params.connectionid);
 
-            if (connection.readonly) throw new Err(400, null, 'Connection is Read-Only mode');
+            ConnectionControl.assertWritable(connection);
 
             const token = await config.models.ConnectionToken.from(sql`id = ${req.params.id}::INT`);
             if (token.connection !== req.params.connectionid) throw new Err(400, null, `Token does not belong to Connection ${req.params.connectionid}`);

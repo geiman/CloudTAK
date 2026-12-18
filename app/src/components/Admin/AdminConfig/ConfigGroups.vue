@@ -1,87 +1,41 @@
 <template>
-    <SlideDownHeader
-        v-model='isOpen'
-        label='TAK User Groups'
+    <ConfigPage
+        v-model:edit='edit'
+        :loading='loading'
+        :err='err'
+        @save='save'
+        @cancel='fetch'
     >
-        <template #icon>
-            <IconUsersGroup
-                :size='18'
-                stroke='1'
-                color='#6b7990'
-                class='ms-2 me-1'
-            />
-        </template>
-        <template #right>
-            <TablerIconButton
-                v-if='!edit && isOpen'
-                title='Edit'
-                @click.stop='edit = true'
+        <ConfigGroup
+            label='Group Names'
+            description='Display names shown in place of the TAK team colours.'
+        >
+            <ConfigField
+                v-for='group in groups'
+                :key='group'
+                v-model='config[`group::${group}`]'
+                :edit='edit'
+                :title='group'
+                inline
+                width='14rem'
             >
-                <IconPencil stroke='1' />
-            </TablerIconButton>
-            <div
-                v-else-if='edit && isOpen'
-                class='d-flex gap-1'
-            >
-                <TablerIconButton
-                    color='rgba(var(--tblr-primary-rgb), 0.14)'
-                    title='Save'
-                    @click.stop='save'
-                >
-                    <IconDeviceFloppy
-                        color='rgb(var(--tblr-primary-rgb))'
-                        stroke='1'
+                <template #icon>
+                    <span
+                        class='group-swatch rounded-circle border'
+                        :style='{ backgroundColor: colours[group] }'
                     />
-                </TablerIconButton>
-                <TablerIconButton
-                    title='Cancel'
-                    @click.stop='edit = false; fetch()'
-                >
-                    <IconX stroke='1' />
-                </TablerIconButton>
-            </div>
-        </template>
-        <div class='col-lg-12 py-2 px-2'>
-            <TablerLoading v-if='loading' />
-            <template v-else>
-                <TablerAlert
-                    v-if='err'
-                    :err='err'
-                />
-                <div class='row'>
-                    <div
-                        v-for='group in groups'
-                        :key='group'
-                        class='col-lg-12'
-                    >
-                        <TablerInput
-                            v-model='config[`group::${group}`]'
-                            :label='group'
-                            :disabled='!edit'
-                        />
-                    </div>
-                </div>
-            </template>
-        </div>
-    </SlideDownHeader>
+                </template>
+            </ConfigField>
+        </ConfigGroup>
+    </ConfigPage>
 </template>
 
 <script setup lang="ts">
-import SlideDownHeader from '../../CloudTAK/util/SlideDownHeader.vue';
-import { ref, watch, onMounted } from 'vue';
+import { ref, onMounted } from 'vue';
 import { server } from '../../../std.ts';
-import {
-    TablerLoading,
-    TablerInput,
-    TablerIconButton,
-    TablerAlert
-} from '@tak-ps/vue-tabler';
-import {
-    IconPencil,
-    IconDeviceFloppy,
-    IconX,
-    IconUsersGroup
-} from '@tabler/icons-vue';
+import ConfigPage from './util/ConfigPage.vue';
+import ConfigGroup from './util/ConfigGroup.vue';
+import ConfigField from './util/ConfigField.vue';
 
 const groups = [
     'Yellow', 'Cyan', 'Green', 'Red', 'Purple', 'Orange', 'Blue',
@@ -89,6 +43,23 @@ const groups = [
 ] as const;
 
 type GroupName = (typeof groups)[number];
+
+const colours: Record<GroupName, string> = {
+    'Yellow': '#ffff00',
+    'Cyan': '#00ffff',
+    'Green': '#00ff00',
+    'Red': '#ff0000',
+    'Purple': '#800080',
+    'Orange': '#ffa500',
+    'Blue': '#0000ff',
+    'Magenta': '#ff00ff',
+    'White': '#ffffff',
+    'Maroon': '#800000',
+    'Dark Blue': '#00008b',
+    'Teal': '#008080',
+    'Dark Green': '#006400',
+    'Brown': '#a52a2a',
+};
 type GroupConfigKey = `group::${GroupName}`;
 type GroupConfig = Record<GroupConfigKey, string>;
 
@@ -111,7 +82,6 @@ function createGroupConfig(): GroupConfig {
     };
 }
 
-const isOpen = ref<boolean>(false);
 const loading = ref<boolean>(false);
 const edit = ref<boolean>(false);
 const err = ref<Error | null>(null);
@@ -119,11 +89,7 @@ const err = ref<Error | null>(null);
 const config = ref<GroupConfig>(createGroupConfig());
 
 onMounted(() => {
-     if (isOpen.value) void fetch();
-});
-
-watch(isOpen, (newState) => {
-    if (newState && !edit.value) void fetch();
+     void fetch();
 });
 
 async function fetch(): Promise<void> {
@@ -164,3 +130,10 @@ async function save(): Promise<void> {
     loading.value = false;
 }
 </script>
+
+<style scoped>
+.group-swatch {
+    width: 1.25rem;
+    height: 1.25rem;
+}
+</style>

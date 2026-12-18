@@ -3,9 +3,12 @@ import Schema from '@openaddresses/batch-schema';
 import Err from '@openaddresses/batch-error';
 import Auth, { AuthResourceAccess } from '../../common/auth.js';
 import type ConfigStateless from '../config.js';
+import LayerControl from '../lib/control/layer.js';
 import { sql } from 'drizzle-orm';
 
 export default async function router(schema: Schema, config: ConfigStateless) {
+    const layerControl = new LayerControl(config);
+
     await schema.put('/connection/:connectionid/layer/:layerid/incoming/ephemeral', {
         name: 'Incoming Ephemeral',
         group: 'LayerEphemeral',
@@ -16,6 +19,7 @@ export default async function router(schema: Schema, config: ConfigStateless) {
         }),
         body: Type.Record(Type.String(), Type.Any()),
         res: Type.Record(Type.String(), Type.Any()),
+        security: Auth.security({ resources: [AuthResourceAccess.CONNECTION, AuthResourceAccess.LAYER] }),
     }, async (req, res) => {
         try {
             const { connection } = await Auth.is_connection(config, req, {
@@ -25,13 +29,9 @@ export default async function router(schema: Schema, config: ConfigStateless) {
                 ],
             }, req.params.connectionid);
 
-            if (connection.readonly) throw new Err(400, null, 'Connection is Read-Only mode');
+            const layer = await layerControl.from(connection, req.params.layerid);
 
-            const layer = await config.models.Layer.augmented_from(req.params.layerid);
-
-            if (layer.connection !== connection.id) {
-                throw new Err(400, null, 'Layer does not belong to this connection');
-            } else if (!layer.incoming) {
+            if (!layer.incoming) {
                 throw new Err(400, null, 'Layer does not have incoming config');
             }
 
@@ -56,6 +56,7 @@ export default async function router(schema: Schema, config: ConfigStateless) {
         }),
         body: Type.Record(Type.String(), Type.Any()),
         res: Type.Record(Type.String(), Type.Any()),
+        security: Auth.security({ resources: [AuthResourceAccess.CONNECTION, AuthResourceAccess.LAYER] }),
     }, async (req, res) => {
         try {
             const { connection } = await Auth.is_connection(config, req, {
@@ -65,13 +66,9 @@ export default async function router(schema: Schema, config: ConfigStateless) {
                 ],
             }, req.params.connectionid);
 
-            if (connection.readonly) throw new Err(400, null, 'Connection is Read-Only mode');
+            const layer = await layerControl.from(connection, req.params.layerid);
 
-            const layer = await config.models.Layer.augmented_from(req.params.layerid);
-
-            if (layer.connection !== connection.id) {
-                throw new Err(400, null, 'Layer does not belong to this connection');
-            } else if (!layer.outgoing) {
+            if (!layer.outgoing) {
                 throw new Err(400, null, 'Layer does not have outgoing config');
             }
 

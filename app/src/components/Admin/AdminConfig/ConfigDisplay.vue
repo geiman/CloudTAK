@@ -1,95 +1,52 @@
 <template>
-    <SlideDownHeader
-        v-model='isOpen'
-        label='Display Defaults'
+    <ConfigPage
+        v-model:edit='edit'
+        :loading='loading'
+        :err='err'
+        @save='save'
+        @cancel='fetch'
     >
-        <template #icon>
-            <IconEye
-                :size='18'
-                stroke='1'
-                color='#6b7990'
-                class='ms-2 me-1'
+        <ConfigGroup
+            label='New User Defaults'
+            description='Default display settings for new users. Existing users are not affected.'
+        >
+            <ConfigField
+                v-for='key in displayKeys'
+                :key='key'
+                v-model='config[key]'
+                :edit='edit'
+                :icon='icons[key]'
+                :title='labelForKey(key)'
+                :options='displayOptions[key]'
+                inline
+                width='12rem'
             />
-        </template>
-        <template #right>
-            <TablerIconButton
-                v-if='!edit && isOpen'
-                title='Edit'
-                @click.stop='edit = true'
-            >
-                <IconPencil stroke='1' />
-            </TablerIconButton>
-            <div
-                v-else-if='edit && isOpen'
-                class='d-flex gap-1'
-            >
-                <TablerIconButton
-                    color='rgba(var(--tblr-primary-rgb), 0.14)'
-                    title='Save'
-                    @click.stop='save'
-                >
-                    <IconDeviceFloppy
-                        color='rgb(var(--tblr-primary-rgb))'
-                        stroke='1'
-                    />
-                </TablerIconButton>
-                <TablerIconButton
-                    title='Cancel'
-                    @click.stop='edit = false; fetch()'
-                >
-                    <IconX stroke='1' />
-                </TablerIconButton>
-            </div>
-        </template>
-        <div class='col-lg-12 py-2 px-2'>
-            <TablerLoading v-if='loading' />
-            <template v-else>
-                <TablerAlert
-                    v-if='err'
-                    :err='err'
-                />
-                <div class='row'>
-                    <TablerInlineAlert
-                        title='Application Behavior'
-                        description='These are the default display settings for new users. Existing users will not be affected.'
-                    />
-
-                    <div
-                        v-for='key in displayKeys'
-                        :key='key'
-                        class='col-lg-12'
-                    >
-                        <TablerEnum
-                            v-model='config[key]'
-                            :label='labelForKey(key)'
-                            :options='displayOptions[key]'
-                            :disabled='!edit'
-                        />
-                    </div>
-                </div>
-            </template>
-        </div>
-    </SlideDownHeader>
+        </ConfigGroup>
+    </ConfigPage>
 </template>
 
 <script setup lang="ts">
-import SlideDownHeader from '../../CloudTAK/util/SlideDownHeader.vue';
-import { ref, watch, onMounted } from 'vue';
+import { ref, onMounted } from 'vue';
+import type { Component } from 'vue';
 import { server } from '../../../std.ts';
 import type { paths } from '@cloudtak/api-types';
 import {
-    TablerLoading,
-    TablerEnum,
-    TablerInlineAlert,
-    TablerIconButton,
-    TablerAlert
-} from '@tak-ps/vue-tabler';
-import {
-    IconPencil,
-    IconDeviceFloppy,
-    IconX,
-    IconEye
+    IconClockX,
+    IconRuler2,
+    IconMountain,
+    IconShape,
+    IconGauge,
+    IconWorld,
+    IconZoomIn,
+    IconSunMoon,
+    IconMapPin,
+    IconTextSize,
+    IconRotate,
+    IconRadioactive,
 } from '@tabler/icons-vue';
+import ConfigPage from './util/ConfigPage.vue';
+import ConfigGroup from './util/ConfigGroup.vue';
+import ConfigField from './util/ConfigField.vue';
 
 type DisplayKey = 'stale' | 'distance' | 'elevation' | 'area' | 'speed' | 'projection' | 'zoom' | 'style' | 'coordinate' | 'text' | 'icon_rotation' | 'radiation_dose';
 type DisplayConfigKey = `display::${DisplayKey}`;
@@ -115,6 +72,21 @@ const displayKeys: DisplayConfigKey[] = [
     'display::icon_rotation',
     'display::radiation_dose',
 ];
+
+const icons: Record<DisplayConfigKey, Component> = {
+    'display::stale': IconClockX,
+    'display::distance': IconRuler2,
+    'display::elevation': IconMountain,
+    'display::area': IconShape,
+    'display::speed': IconGauge,
+    'display::projection': IconWorld,
+    'display::zoom': IconZoomIn,
+    'display::style': IconSunMoon,
+    'display::coordinate': IconMapPin,
+    'display::text': IconTextSize,
+    'display::icon_rotation': IconRotate,
+    'display::radiation_dose': IconRadioactive,
+};
 
 function createDisplayConfig(): DisplayConfig {
     return {
@@ -161,7 +133,6 @@ function labelForKey(key: DisplayConfigKey): string {
         .replace(/\b\w/g, (character) => character.toUpperCase());
 }
 
-const isOpen = ref<boolean>(false);
 const loading = ref<boolean>(false);
 const edit = ref<boolean>(false);
 const err = ref<Error | null>(null);
@@ -170,11 +141,7 @@ const config = ref<DisplayConfig>(createDisplayConfig());
 const displayOptions = ref<DisplayOptions>(createDisplayOptions());
 
 onMounted(() => {
-     if (isOpen.value) void fetch();
-});
-
-watch(isOpen, (newState) => {
-    if (newState && !edit.value) void fetch();
+     void fetch();
 });
 
 async function fetch(): Promise<void> {

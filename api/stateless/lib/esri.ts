@@ -1,15 +1,18 @@
 import Err from '@openaddresses/batch-error';
 import EsriDump from 'esri-dump';
 import { Static, Type } from '@sinclair/typebox';
-import { TileJSON } from '../../common/types.js';
+import { BasemapStyle, BasemapImportIconset, TileJSON } from '../../common/types.js';
 import { Basemap_Format, Basemap_Type, Basemap_Scheme } from '../../common/enums.js';
-import { fetch } from '@tak-ps/node-safeurl';
+import { fetch, isSafeUrl } from '@tak-ps/node-safeurl';
 import { ESRILayerList } from './esri/types.js';
 import {
     DefaultLayerPoints,
     DefaultLayerLines,
     DefaultLayerPolys,
 } from './esri/layer.js';
+import { esriIconset } from './esri/iconset.js';
+import { stringify } from '../../common/stringify.js';
+import * as Default from './constants.js';
 
 type EsriErrorResponse = { message: string; details?: unknown };
 
@@ -116,6 +119,7 @@ export class EsriBase {
 
         try {
             const res = await fetch(url, {
+                maxBytes: Default.ExternalResponseBytes,
                 method: 'POST',
                 headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
                 body: String(body),
@@ -173,7 +177,7 @@ export class EsriBase {
     async fetchVersion(): Promise<number> {
         const fetchCurrentVersion = async (url: URL): Promise<number> => {
             url.searchParams.set('f', 'json');
-            const res = await fetch(url);
+            const res = await fetch(url, { maxBytes: Default.ExternalResponseBytes });
 
             const json = await res.typed(Type.Object({
                 currentVersion: Type.Optional(Type.Union([Type.String(), Type.Number()])),
@@ -196,29 +200,33 @@ export class EsriBase {
         };
 
         try {
-            const url = new URL(this.base);
-            try {
-                return await fetchCurrentVersion(url);
-            } catch (err) {
-                // Some ArcGIS Server deployments expose version metadata at /rest/services
-                // even when /rest itself cannot be used for version detection.
-                if (this.type === EsriType.SERVER && url.pathname.endsWith('/rest')) {
-                    const fallback = new URL(url);
-                    fallback.pathname = `${fallback.pathname}/services`;
+            const candidates: URL[] = [];
 
-                    try {
-                        return await fetchCurrentVersion(fallback);
-                    } catch {
-                        throw err;
-                    }
+            // ArcGIS Server reports its version at /rest/info & /rest/services, rarely at /rest
+            if (this.type === EsriType.SERVER && this.base.pathname.endsWith('/rest')) {
+                for (const postfix of ['info', 'services']) {
+                    const url = new URL(this.base);
+                    url.pathname = `${url.pathname}/${postfix}`;
+                    candidates.push(url);
                 }
-
-                throw err;
             }
+
+            candidates.push(new URL(this.base));
+
+            let first: unknown;
+            for (const url of candidates) {
+                try {
+                    return await fetchCurrentVersion(url);
+                } catch (err) {
+                    first ??= err;
+                }
+            }
+
+            throw first;
         } catch (err) {
             if (err instanceof Error && err.name === 'PublicError') throw err;
             if (err instanceof Error) {
-                if (err.cause) err.message = `${err.message}: ${err.cause}`;
+                if (err.cause) err.message = `${err.message}: ${stringify(err.cause)}`;
                 throw new Err(400, err, String(err));
             } else {
                 throw new Err(400, new Error(String(err)), String(err));
@@ -249,6 +257,18 @@ export class EsriBase {
 
     standardHeaderObject(): Record<string, string> {
         return Object.fromEntries(this.standardHeaders().entries());
+    }
+
+    /** Auth headers for a URL the service handed back, withheld unless it shares the service's origin */
+    headersFor(url: string | URL): Record<string, string> {
+        let origin: string;
+        try {
+            origin = new URL(url).origin;
+        } catch {
+            return {};
+        }
+
+        return origin === new URL(this.base).origin ? this.standardHeaderObject() : {};
     }
 }
 
@@ -290,6 +310,7 @@ class EsriProxyPortal {
 
         const headers = this.esri.standardHeaderObject();
         const res = await fetch(url, {
+            maxBytes: Default.ExternalResponseBytes,
             method: 'GET',
             headers,
         });
@@ -308,6 +329,7 @@ class EsriProxyPortal {
 
             const headers = this.esri.standardHeaderObject();
             const res = await fetch(url, {
+                maxBytes: Default.ExternalResponseBytes,
                 headers,
             });
 
@@ -335,6 +357,7 @@ class EsriProxyPortal {
 
         const headers = this.esri.standardHeaderObject();
         const res = await fetch(url, {
+            maxBytes: Default.ExternalResponseBytes,
             method: 'GET',
             headers,
         });
@@ -352,6 +375,7 @@ class EsriProxyPortal {
 
         const headers = this.esri.standardHeaderObject();
         const res = await fetch(url, {
+            maxBytes: Default.ExternalResponseBytes,
             method: 'GET',
             headers,
         });
@@ -361,7 +385,7 @@ class EsriProxyPortal {
         if (isEsriError(json)) throw new Err(400, null, 'ESRI Server Error: ' + json.error.message);
 
         return json as {
-            servers: any[];
+            servers: unknown[];
         };
     }
 
@@ -376,6 +400,7 @@ class EsriProxyPortal {
         const headerObj = this.esri.standardHeaderObject();
         headerObj['Content-Type'] = 'application/x-www-form-urlencoded';
         const res = await fetch(url, {
+            maxBytes: Default.ExternalResponseBytes,
             method: 'POST',
             headers: headerObj,
             body: new URLSearchParams({
@@ -412,6 +437,7 @@ class EsriProxyServer {
         const headerObj = this.esri.standardHeaderObject();
         headerObj['Content-Type'] = 'application/x-www-form-urlencoded';
         const res = await fetch(url, {
+            maxBytes: Default.ExternalResponseBytes,
             method: 'POST',
             headers: headerObj,
             body: new URLSearchParams({
@@ -438,6 +464,7 @@ class EsriProxyServer {
         const headerObj = this.esri.standardHeaderObject();
         headerObj['Content-Type'] = 'application/x-www-form-urlencoded';
         const res = await fetch(url, {
+            maxBytes: Default.ExternalResponseBytes,
             method: 'POST',
             headers: headerObj,
             body: new URLSearchParams({
@@ -460,6 +487,7 @@ class EsriProxyServer {
         url.searchParams.append('f', 'json');
 
         const res = await fetch(url, {
+            maxBytes: Default.ExternalResponseBytes,
             method: 'GET',
             headers,
         });
@@ -492,11 +520,52 @@ class EsriProxyLayer {
         }
     }
 
-    async tilejson(): Promise<Static<typeof TileJSON>> {
+    async #dump(): Promise<EsriDump> {
         const url = `${this.esri.base}${this.esri.postfix}`;
-        const esri = new EsriDump(url, {
+
+        // esri-dump fetches with the global fetch, so guard the URL here
+        const { safe, reason } = await isSafeUrl(url);
+        if (!safe) throw new Err(400, null, `Blocked URL: ${reason}`);
+
+        return new EsriDump(url, {
             headers: this.esri.standardHeaderObject(),
         });
+    }
+
+    /**
+     * MapLibre Style generated from the layer's ESRI drawingInfo,
+     * alongside an Iconset of the images the style draws with
+     */
+    async style(name: string): Promise<{
+        style: Static<typeof BasemapStyle>;
+        iconset?: Static<typeof BasemapImportIconset>;
+        warnings: string[];
+    }> {
+        const esri = await this.#dump();
+
+        const style = await esri.stylejson({
+            fontstack: () => ['Open Sans Bold'],
+        });
+
+        return await esriIconset(style, {
+            name,
+            load: async (url) => {
+                const res = await fetch(url, {
+                    headers: this.esri.headersFor(url),
+                    maxBytes: Default.ExternalIconBytes,
+                });
+
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+                return Buffer.from(await res.arrayBuffer());
+            },
+        });
+    }
+
+    async tilejson(): Promise<Static<typeof TileJSON>> {
+        const url = `${this.esri.base}${this.esri.postfix}`;
+
+        const esri = await this.#dump();
         const json = await esri.tilejson();
 
         // esri-dump defaults to 'vector' for MapServer layers that lack both
@@ -507,7 +576,10 @@ class EsriProxyLayer {
         if (isVector && this.type === EsriLayerType.MAP) {
             const metaURL = new URL(url);
             metaURL.searchParams.set('f', 'json');
-            const metaRes = await fetch(metaURL, { headers: this.esri.standardHeaderObject() });
+            const metaRes = await fetch(metaURL, {
+                headers: this.esri.standardHeaderObject(),
+                maxBytes: Default.ExternalResponseBytes,
+            });
             const meta = await metaRes.json() as { type?: string };
             if (meta.type === 'Raster Layer') isVector = false;
         }
@@ -537,8 +609,8 @@ class EsriProxyLayer {
             throw new Err(400, null, 'Can only sample a FeatureServer or MapServer');
         }
 
-        const count: any = await this.#sampleFeatures(where, true);
-        const features: any = await this.#sampleFeatures(where, false);
+        const count = await this.#sampleFeatures(where, true) as { count: number };
+        const features = await this.#sampleFeatures(where, false);
 
         return {
             count: count.count,
@@ -560,6 +632,7 @@ class EsriProxyLayer {
         headerObj['Content-Type'] = 'application/x-www-form-urlencoded';
 
         const res = await fetch(url, {
+            maxBytes: Default.ExternalResponseBytes,
             method: 'GET',
             headers: headerObj,
         });

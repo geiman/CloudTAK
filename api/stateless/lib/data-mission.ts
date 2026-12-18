@@ -8,8 +8,7 @@ import Config from '../../common/config.js';
 import ConnectionControl from '../../common/control/connection.js';
 import type { Mission } from '@tak-ps/node-tak/lib/api/mission';
 import TAKServerControl from '../../common/control/takserver.js';
-
-export const MAX_LAYERS_IN_DATA_SYNC = 5;
+import * as Default from './constants.js';
 
 export default class DataMission {
     /**
@@ -61,7 +60,7 @@ export default class DataMission {
             }
 
             const mission = await api.Mission.create({
-                name: data.name,
+                name: data.name.trim(),
                 creatorUid: `connection-${data.connection}-data-${data.id}`,
                 description: data.description,
                 defaultRole: data.mission_role,
@@ -84,7 +83,7 @@ export default class DataMission {
         }
 
         const layers = await config.models.Layer.augmented_list({
-            limit: MAX_LAYERS_IN_DATA_SYNC,
+            limit: Default.DataSyncLayersMax,
             where: sql`layers_incoming.data = ${data.id}`,
         });
 

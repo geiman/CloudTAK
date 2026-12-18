@@ -2,7 +2,6 @@ import fs from 'node:fs/promises';
 import type { Message, LocalMessage, Transform, ConvertResponse } from '../types.ts';
 import path from 'node:path';
 import Sharp from 'sharp';
-import { glob } from 'glob';
 import StreamZip from 'node-stream-zip';
 import { kml } from '../togeojson/index.ts';
 import { isSafeUrl } from '@tak-ps/node-safeurl';
@@ -89,7 +88,7 @@ export default class KML implements Transform {
                             );
                             features.push(...linkedFeatures);
                         } catch (err) {
-                            console.warn(`NetworkLink local file ${href} not readable (${err})`);
+                            console.warn(`NetworkLink local file ${href} not readable (${String(err)})`);
                         }
 
                         continue;
@@ -270,7 +269,7 @@ export default class KML implements Transform {
 
                         icons.set(feat.properties.icon as string, iconbuffer);
                     } catch (err) {
-                        console.warn(`icon ${feat.properties.icon} not retrievable (${err})`);
+                        console.warn(`icon ${String(feat.properties.icon)} not retrievable (${String(err)})`);
                     }
                 } else {
                     // An unresolvable icon downgrades the feature to default
@@ -281,9 +280,12 @@ export default class KML implements Transform {
                     if (iconName.includes('..') || path.isAbsolute(iconName)) {
                         console.warn(`icon ${iconName} rejected — invalid path`);
                     } else {
-                        const search = await glob(path.resolve(this.local.tmpdir, '**/' + iconName));
-                        const resolvedIcon = search.length ? path.resolve(search[0]) : null;
                         const tmpdirSafe = path.resolve(this.local.tmpdir);
+                        let resolvedIcon: string | null = null;
+                        for await (const match of fs.glob('**/' + iconName, { cwd: tmpdirSafe })) {
+                            resolvedIcon = path.resolve(tmpdirSafe, match);
+                            break;
+                        }
 
                         if (!resolvedIcon) {
                             console.warn(`icon ${iconName} not found`);

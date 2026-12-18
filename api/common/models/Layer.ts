@@ -7,7 +7,7 @@ import { Layer_Priority } from '../enums.js';
 import { Static, Type } from '@sinclair/typebox';
 import { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import { Connection, Integration, Layer, LayerIncoming, LayerOutgoing } from '../schema.js';
-import { sql, eq, asc, desc, is, SQL } from 'drizzle-orm';
+import { sql, eq, asc, desc, is, inArray, SQL } from 'drizzle-orm';
 
 export const Layer_Config = Type.Object({
     timezone: Type.Optional(Type.Object({
@@ -56,7 +56,7 @@ export const AugmentedLayer = Type.Object({
     logging: Type.Boolean(),
     task: Type.String({ description: 'Container tag as <integration prefix>-v<version>' }),
     version: Type.String(),
-    schema: Type.String({ description: 'Version of the static Capabilities document the Task declares - 1.1 disables Legacy Styling in favour of Field Mapping' }),
+    schema: Type.String({ description: 'Version of the static Capabilities document the Task declares - 1.1 disables Legacy Styling in favour of Field Mapping, which applies only when the Layer holds feature:submit' }),
     integration: Type.Object({
         name: Type.String(),
         icon: Type.Union([Type.Null(), Type.String()], { description: 'Base64 Data URL of the Integration Icon' }),
@@ -105,6 +105,17 @@ export default class LayerModel extends Modeler<typeof Layer> {
             .innerJoin(Integration, eq(Layer.task, Integration.id));
 
         return pgres.map(t => t.prefix);
+    }
+
+    /** Names of the given Layers keyed by id - Layers that do not exist are omitted */
+    async names(ids: number[]): Promise<Map<number, string>> {
+        const names = new Map<number, string>();
+        if (!ids.length) return names;
+
+        const layers = await this.pool.select({ id: Layer.id, name: Layer.name }).from(Layer).where(inArray(Layer.id, ids));
+        for (const l of layers) names.set(l.id, l.name);
+
+        return names;
     }
 
     parse(input: Omit<Static<typeof AugmentedLayer>, 'template'>): Static<typeof AugmentedLayer> {
@@ -158,7 +169,7 @@ export default class LayerModel extends Modeler<typeof Layer> {
         } while (pgres.items.length);
     }
 
-    async augmented_from(id: unknown | SQL<unknown>): Promise<Static<typeof AugmentedLayer>> {
+    async augmented_from(id: unknown): Promise<Static<typeof AugmentedLayer>> {
         const pgres = await this.pool
             .select({
                 id: Layer.id,

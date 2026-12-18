@@ -1,13 +1,14 @@
-import Config from '../../common/config.js';
+import type ConfigStateless from '../config.js';
 import { InferSelectModel } from 'drizzle-orm';
 import Err from '@openaddresses/batch-error';
 import type { Profile } from '../../common/schema.js';
-import { X509Certificate } from 'crypto';
+import { certificateMetadata } from './certificate.js';
 import type { Static } from '@sinclair/typebox';
 import type { CertificateResponse } from '../../common/types.js';
 import { TAKAPI, APIAuthPassword } from '@tak-ps/node-tak';
-import type { CertificateValidation } from '@tak-ps/node-tak/lib/api/certificate';
+import type { CertificateValidation, CertificateProbe } from '@tak-ps/node-tak/lib/api/certificate';
 import UserControl from './control/user.js';
+import { canonicalUsername } from '../../common/models/Profile.js';
 import TAKServerControl from '../../common/control/takserver.js';
 
 /**
@@ -22,10 +23,10 @@ export enum AuthProviderAccess {
 }
 
 export default class AuthProvider {
-    config: Config;
+    config: ConfigStateless;
     userControl: UserControl;
 
-    constructor(config: Config) {
+    constructor(config: ConfigStateless) {
         this.config = config;
         this.userControl = new UserControl(config);
     }
@@ -37,8 +38,7 @@ export default class AuthProvider {
         if (typeof cert !== 'string' || !cert.length) return undefined;
 
         try {
-            const { subject, validFrom, validTo } = new X509Certificate(cert);
-            return { subject, validFrom, validTo };
+            return certificateMetadata(cert);
         } catch {
             return undefined;
         }
@@ -62,19 +62,33 @@ export default class AuthProvider {
         return AuthProvider.certificateExpired(cert, now + CERT_RENEWAL_WINDOW_MS);
     }
 
+    /**
+     * The hub's pooled connection reconnects with the certificate it was built with -
+     * drop it so the next WebSocket rebuilds from the regenerated credentials.
+     * Best effort: an unreachable hub must not fail the login
+     */
+    async profileSync(username: string): Promise<void> {
+        try {
+            await this.config.hub.profileSync(username);
+        } catch (err) {
+            console.error(`Error: ProfileSync: ${username}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+    }
+
     async login(username: string, password: string): Promise<string> {
         const auth = new APIAuthPassword(username, password);
         const api = await TAKAPI.init(new URL(this.config.server.webtak), auth);
 
-        const contents = await api.OAuth.parse(auth.jwt);
+        const contents = api.OAuth.parse(auth.jwt);
+        const canonical = canonicalUsername(contents.sub);
 
         let profile;
         try {
-            profile = await this.config.models.Profile.from(username);
+            profile = await this.config.models.Profile.from(canonical);
         } catch (err) {
             if (err instanceof Error && err.message.includes('Item Not Found')) {
                 profile = await this.userControl.generate({
-                    username: username,
+                    username: canonical,
                     auth: await api.Credentials.generate(),
                 });
             } else {
@@ -84,14 +98,18 @@ export default class AuthProvider {
 
         if (profile.disabled) throw new Err(403, null, 'User is disabled - Contact your administrator');
 
-        await this.valid(profile, password);
+        await this.valid(profile, password, username);
 
-        return contents.sub;
+        return profile.username;
     }
 
+    /**
+     * @param login - Username as the user typed it, a TAK Server may authenticate it case sensitively
+     */
     async valid(
         profile: InferSelectModel<typeof Profile>,
         password?: string,
+        login: string = profile.username,
     ): Promise<InferSelectModel<typeof Profile>> {
         let auth = profile.auth;
 
@@ -101,9 +119,10 @@ export default class AuthProvider {
             }
 
             if (password) {
-                const api = await TAKAPI.init(new URL(this.config.server.webtak), new APIAuthPassword(profile.username, password));
+                const api = await TAKAPI.init(new URL(this.config.server.webtak), new APIAuthPassword(login, password));
                 auth = await api.Credentials.generate();
                 profile = await this.config.models.Profile.commit(profile.username, { auth });
+                await this.profileSync(profile.username);
             } else if (auth) {
                 throw new Err(401, null, 'Certificate is expired');
             } else {
@@ -111,21 +130,17 @@ export default class AuthProvider {
             }
         }
 
-        const cert_api = await new TAKServerControl(this.config).withAuth(auth);
-
-        // The TAK Server X509 filter runs on every request so a GET of the anonymous, DB-free
-        // version endpoint is the cheapest authoritative check that the certificate is still
-        // accepted (revocation, trust) - non-authentication errors are rethrown by probe()
-        const probe = await cert_api.Certificate.probe();
+        const probe = await this.probe(auth);
 
         if (!probe.accepted) {
             console.error(`Error: CertificateRejected: ${profile.username}: ${probe.reason}: ${probe.message}`);
 
             if (password) {
-                const api = await TAKAPI.init(new URL(this.config.server.webtak), new APIAuthPassword(profile.username, password));
+                const api = await TAKAPI.init(new URL(this.config.server.webtak), new APIAuthPassword(login, password));
                 profile = await this.config.models.Profile.commit(profile.username, {
                     auth: await api.Credentials.generate(),
                 });
+                await this.profileSync(profile.username);
             } else {
                 let message = 'Certificate was rejected by the TAK Server';
 
@@ -148,6 +163,41 @@ export default class AuthProvider {
         }
 
         return profile;
+    }
+
+    /**
+     * Ask the TAK Server whether it still accepts a certificate (revocation, trust)
+     *
+     * A TAK Server that omits the exception from its error page answers a rejected certificate
+     * with an unclassifiable 5xx - if the Admin certificate is accepted by the same endpoint
+     * the server is healthy and the failure belongs to the certificate
+     */
+    async probe(auth: { cert: string; key: string }): Promise<Static<typeof CertificateProbe>> {
+        const control = new TAKServerControl(this.config);
+
+        try {
+            return await (await control.withAuth(auth)).Certificate.probe();
+        } catch (err) {
+            if (!(err instanceof Err) || err.status < 500) throw err;
+            if (!this.config.server.auth.cert || !this.config.server.auth.key) throw err;
+
+            let admin: TAKAPI;
+            try {
+                admin = await control.asServer();
+                if (!(await admin.Certificate.probe()).accepted) throw err;
+            } catch {
+                throw err;
+            }
+
+            let revoked = false;
+            try {
+                revoked = (await admin.Certificate.validate(auth.cert)).revoked;
+            } catch (statusErr) {
+                console.error(statusErr);
+            }
+
+            return { accepted: false, reason: revoked ? 'revoked' : 'rejected', message: err.message };
+        }
     }
 
     /**

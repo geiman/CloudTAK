@@ -24,7 +24,7 @@ test('Worker Import: GroundOverlay-only KMZ keeps its overlay', async (t) => {
     t.after(() => {
         Sinon.restore();
         setGlobalDispatcher(originalDispatcher);
-        mockAgent.close();
+        void mockAgent.close();
     });
 
     const mockPool = mockAgent.get('http://localhost:5001');
@@ -34,7 +34,7 @@ test('Worker Import: GroundOverlay-only KMZ keeps its overlay', async (t) => {
         path: /profile\/asset$/,
         method: 'POST',
     }).reply((req) => {
-        const body = JSON.parse(String(req.body));
+        const body = JSON.parse(req.body as string);
         created.push(body);
         return { statusCode: 200, data: JSON.stringify({ id: body.id, artifacts: body.artifacts ?? [] }) };
     }).persist();
@@ -43,7 +43,7 @@ test('Worker Import: GroundOverlay-only KMZ keeps its overlay', async (t) => {
         path: /profile\/asset\//,
         method: 'PATCH',
     }).reply((req) => {
-        const body = JSON.parse(String(req.body));
+        const body = JSON.parse(req.body as string);
         return { statusCode: 200, data: JSON.stringify({ id: created[0].id, artifacts: body.artifacts ?? [] }) };
     }).persist();
 

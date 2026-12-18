@@ -1,4 +1,7 @@
 import ImportControl, { ImportSourceEnum, ImportResultTypeEnum } from '../../common/control/import.js';
+import ProfileOverlayControl from '../../common/control/profile-overlay.js';
+import ConnectionEvents, { ConnectionEventDataType, ConnectionEventAction } from '../lib/connection-events.js';
+import { profileAssetTileJSON } from '../lib/tilejson.js';
 import { Type } from '@sinclair/typebox';
 import path from 'node:path';
 import Schema from '@openaddresses/batch-schema';
@@ -13,10 +16,11 @@ import Auth, { AuthResourceAccess, AuthUser } from '../../common/auth.js';
 import { ImportResponse, ImportResult, StandardResponse } from '../../common/types.js';
 import { Import_Status } from '../../common/enums.js';
 import { Import } from '../../common/schema.js';
-import * as Default from '../lib/limits.js';
+import * as Default from '../lib/constants.js';
 
 export default async function router(schema: Schema, config: ConfigStateless) {
     const importControl = new ImportControl(config);
+    const overlayControl = new ProfileOverlayControl(config);
 
     await schema.get('/import', {
         name: 'List Imports',
@@ -43,6 +47,7 @@ export default async function router(schema: Schema, config: ConfigStateless) {
             total: Type.Integer(),
             items: Type.Array(ImportResponse),
         }),
+        security: Auth.security({ resources: [AuthResourceAccess.IMPORT] }),
     }, async (req, res) => {
         try {
             let list;
@@ -70,9 +75,7 @@ export default async function router(schema: Schema, config: ConfigStateless) {
                     `,
                 });
             } else {
-                const auth = await Auth.is_auth(config, req, {
-                    resources: [{ access: AuthResourceAccess.IMPORT }],
-                });
+                const auth = await Auth.is_auth(config, req);
 
                 const username = auth instanceof AuthUser ? auth.email : null;
 
@@ -296,6 +299,7 @@ export default async function router(schema: Schema, config: ConfigStateless) {
             import: Type.String(),
         }),
         res: ImportResponse,
+        security: Auth.security({ resources: [AuthResourceAccess.IMPORT] }),
     }, async (req, res) => {
         try {
             const auth = await Auth.is_auth(config, req, {
@@ -331,9 +335,10 @@ export default async function router(schema: Schema, config: ConfigStateless) {
         params: Type.Object({
             import: Type.String(),
         }),
+        security: Auth.security({ token: true }),
     }, async (req, res) => {
         try {
-            const user = await Auth.as_user(config, req, { token: true });
+            const user = await Auth.as_user(config, req);
 
             const imp = await config.models.Import.from(req.params.import);
 
@@ -366,6 +371,7 @@ export default async function router(schema: Schema, config: ConfigStateless) {
             type_id: Type.String(),
         }),
         res: ImportResult,
+        security: Auth.security({ resources: [AuthResourceAccess.IMPORT] }),
     }, async (req, res) => {
         try {
             const auth = await Auth.is_auth(config, req, {
@@ -395,7 +401,12 @@ export default async function router(schema: Schema, config: ConfigStateless) {
     await schema.patch('/import/:import', {
         name: 'Update Import',
         group: 'Import',
-        description: 'Update Import',
+        description: `
+            Update Import
+
+            When an Import is marked as successful, each resulting Asset that is Cloud Optimized
+            is added to the user's Profile Overlays
+        `,
         params: Type.Object({
             import: Type.String(),
         }),
@@ -404,6 +415,7 @@ export default async function router(schema: Schema, config: ConfigStateless) {
             error: Type.Optional(Type.String()),
         }),
         res: ImportResponse,
+        security: Auth.security({ resources: [AuthResourceAccess.IMPORT] }),
     }, async (req, res) => {
         try {
             const auth = await Auth.is_auth(config, req, {
@@ -418,6 +430,40 @@ export default async function router(schema: Schema, config: ConfigStateless) {
             }
 
             const response = await importControl.update(req.params.import, req.body);
+
+            if (req.body.status === Import_Status.SUCCESS) {
+                for (const result of response.results) {
+                    if (result.type !== ImportResultTypeEnum.ASSET) continue;
+
+                    try {
+                        const asset = await config.models.ProfileFile.from(result.type_id);
+                        if (!asset.artifacts.some(artifact => artifact.ext === '.pmtiles')) continue;
+
+                        const tilejson = await profileAssetTileJSON(config, {
+                            email: asset.username,
+                            owner: asset.username,
+                            asset: asset.id,
+                        });
+
+                        const { overlay, created } = await overlayControl.upsert(asset.username, {
+                            name: asset.name,
+                            mode: 'profile',
+                            mode_id: asset.name,
+                            url: `/api/profile/asset/${encodeURIComponent(asset.id)}.pmtiles/tile`,
+                            iconset: asset.iconset,
+                            type: new URL(tilejson.tiles[0]).pathname.endsWith('.mvt') ? 'vector' : 'raster',
+                        });
+
+                        ConnectionEvents.broadcast(config, asset.username, ConnectionEvents.event(
+                            ConnectionEventDataType.OVERLAY,
+                            created ? ConnectionEventAction.CREATE : ConnectionEventAction.UPDATE,
+                            overlay.id,
+                        ));
+                    } catch (err) {
+                        console.error(`Error: Failed to add Import ${imported.id} Asset ${result.type_id} as an Overlay:`, err);
+                    }
+                }
+            }
 
             res.json(response);
         } catch (err) {
@@ -457,6 +503,7 @@ export default async function router(schema: Schema, config: ConfigStateless) {
             import: Type.String(),
         }),
         res: StandardResponse,
+        security: Auth.security({ resources: [AuthResourceAccess.IMPORT] }),
     }, async (req, res) => {
         try {
             const auth = await Auth.is_auth(config, req, {

@@ -1,4 +1,4 @@
-import Modeler from '@openaddresses/batch-generic';
+import Modeler, { GenerateUpsert } from '@openaddresses/batch-generic';
 import Err from '@openaddresses/batch-error';
 import { Static } from '@sinclair/typebox';
 import { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
@@ -23,7 +23,7 @@ function parseJSONSetting<K extends keyof FullConfigType>(key: K, raw: string): 
  * 'true'/'false' and numbers as '4', etc.
  */
 function coerceRawValue<K extends keyof FullConfigType>(key: K, raw: string): FullConfigType[K] {
-    const schema = FullConfig.properties[key] as any;
+    const schema: { type?: string; anyOf?: Array<Record<string, unknown>> } = FullConfig.properties[key];
 
     if (schema.type === 'boolean') return (raw === 'true') as FullConfigType[K];
     if (schema.type === 'integer' || schema.type === 'number') return Number(raw) as FullConfigType[K];
@@ -31,13 +31,28 @@ function coerceRawValue<K extends keyof FullConfigType>(key: K, raw: string): Fu
 
     // Handle union types e.g. Type.Union([Type.Null(), Type.Integer()])
     if (Array.isArray(schema.anyOf)) {
-        const hasNumber = schema.anyOf.some((s: any) => s.type === 'integer' || s.type === 'number');
+        const hasNumber = schema.anyOf.some(s => s.type === 'integer' || s.type === 'number');
         if (hasNumber) return Number(raw) as FullConfigType[K];
-        const hasArray = schema.anyOf.some((s: any) => s.type === 'array');
+        const hasArray = schema.anyOf.some(s => s.type === 'array');
         if (hasArray) return parseJSONSetting(key, raw);
     }
 
     return raw as FullConfigType[K];
+}
+
+/** Serialize a typed value into the text stored for the given key - the inverse of coerceRawValue */
+function serializeValue<K extends keyof FullConfigType>(key: K, value: FullConfigType[K]): string {
+    const schema: { type?: string; anyOf?: Array<Record<string, unknown>> } = FullConfig.properties[key];
+
+    if (schema.type === 'array' || schema.type === 'object') {
+        return JSON.stringify(value);
+    }
+
+    if (Array.isArray(schema.anyOf) && schema.anyOf.some(entry => entry.type === 'array' || entry.type === 'object')) {
+        return JSON.stringify(value);
+    }
+
+    return typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value);
 }
 
 export default class SettingModel extends Modeler<typeof Setting> {
@@ -124,5 +139,14 @@ export default class SettingModel extends Modeler<typeof Setting> {
         }
 
         return result;
+    }
+
+    async typedSet<K extends keyof FullConfigType>(key: K, value: FullConfigType[K]): Promise<void> {
+        await this.generate({
+            key,
+            value: serializeValue(key, value),
+        }, {
+            upsert: GenerateUpsert.UPDATE,
+        });
     }
 }

@@ -4,13 +4,14 @@ import Schema from '@openaddresses/batch-schema';
 import Err from '@openaddresses/batch-error';
 import Auth, { AuthResourceAccess } from '../../common/auth.js';
 import type ConfigStateless from '../config.js';
+import ConnectionControl from '../../common/control/connection.js';
 import { sql } from 'drizzle-orm';
 import { VideoLease } from '../../common/schema.js';
 import { randomUUID } from 'node:crypto';
 import { StandardResponse, VideoLeaseResponse } from '../../common/types.js';
 import { VideoLease_SourceType } from '../../common/enums.js';
 import ECSVideoControl, { Protocols, Protocol, TakPublishProtocolSchema } from '../lib/control/video-service.js';
-import * as Default from '../lib/limits.js';
+import * as Default from '../lib/constants.js';
 
 export default async function router(schema: Schema, config: ConfigStateless) {
     const videoControl = new ECSVideoControl(config);
@@ -43,7 +44,6 @@ export default async function router(schema: Schema, config: ConfigStateless) {
                 await Auth.as_user(config, req, { admin: true });
             } else {
                 const { connection, layer } = await Auth.is_connection(config, req, {
-                    scope: 'video:read',
                     resources: [
                         { access: AuthResourceAccess.CONNECTION, id: req.params.connectionid },
                         { access: AuthResourceAccess.LAYER, id: undefined },
@@ -87,7 +87,6 @@ export default async function router(schema: Schema, config: ConfigStateless) {
                 isAdmin = true;
             } else {
                 const { profile, connection, layer } = await Auth.is_connection(config, req, {
-                    scope: 'video:delete',
                     resources: [
                         { access: AuthResourceAccess.CONNECTION, id: req.params.connectionid },
                         { access: AuthResourceAccess.LAYER, id: undefined },
@@ -142,14 +141,13 @@ export default async function router(schema: Schema, config: ConfigStateless) {
                 isAdmin = true;
             } else {
                 const { profile, connection, layer } = await Auth.is_connection(config, req, {
-                    scope: 'video:read',
                     resources: [
                         { access: AuthResourceAccess.CONNECTION, id: req.params.connectionid },
                         { access: AuthResourceAccess.LAYER, id: undefined },
                     ],
                 }, req.params.connectionid);
 
-                if (connection.readonly) throw new Err(400, null, 'Connection is Read-Only mode');
+                ConnectionControl.assertWritable(connection);
 
                 if (layer && layer.connection !== connection.id) {
                     throw new Err(400, null, 'Layer does not belong to this connection');
@@ -229,14 +227,13 @@ export default async function router(schema: Schema, config: ConfigStateless) {
                 isAdmin = true;
             } else {
                 const { connection, layer: connLayer, profile } = await Auth.is_connection(config, req, {
-                    scope: 'video:create',
                     resources: [
                         { access: AuthResourceAccess.CONNECTION, id: req.params.connectionid },
                         { access: AuthResourceAccess.LAYER, id: undefined },
                     ],
                 }, req.params.connectionid);
 
-                if (connection.readonly) throw new Err(400, null, 'Connection is Read-Only mode');
+                ConnectionControl.assertWritable(connection);
 
                 if (connLayer && connLayer.connection !== connection.id) {
                     throw new Err(400, null, 'Layer does not belong to this connection');
@@ -329,14 +326,13 @@ export default async function router(schema: Schema, config: ConfigStateless) {
                 isAdmin = true;
             } else {
                 const { connection, layer, profile } = await Auth.is_connection(config, req, {
-                    scope: 'video:update',
                     resources: [
                         { access: AuthResourceAccess.CONNECTION, id: req.params.connectionid },
                         { access: AuthResourceAccess.LAYER, id: undefined },
                     ],
                 }, req.params.connectionid);
 
-                if (connection.readonly) throw new Err(400, null, 'Connection is Read-Only mode');
+                ConnectionControl.assertWritable(connection);
 
                 if (layer && layer.connection !== connection.id) {
                     throw new Err(400, null, 'Layer does not belong to this connection');
@@ -410,14 +406,13 @@ export default async function router(schema: Schema, config: ConfigStateless) {
                 isAdmin = true;
             } else {
                 const { connection, layer, profile } = await Auth.is_connection(config, req, {
-                    scope: 'video:delete',
                     resources: [
                         { access: AuthResourceAccess.CONNECTION, id: req.params.connectionid },
                         { access: AuthResourceAccess.LAYER, id: undefined },
                     ],
                 }, req.params.connectionid);
 
-                if (connection.readonly) throw new Err(400, null, 'Connection is Read-Only mode');
+                ConnectionControl.assertWritable(connection);
 
                 if (layer && layer.connection !== connection.id) {
                     throw new Err(400, null, 'Layer does not belong to this connection');

@@ -20,6 +20,10 @@
                     class='mx-2'
                     v-text='route.params.user'
                 />
+                <CertificateChannelsBadge
+                    class='ms-2'
+                    :certificate='user.certificate'
+                />
                 <CertificateBadge
                     class='ms-2'
                     :certificate='user.certificate'
@@ -154,17 +158,20 @@
                 </div>
 
                 <div
-                    class='col-lg-12 cloudtak-hover py-2 mt-2 cursor-pointer'
+                    class='col-lg-12 cloudtak-hover py-2 mt-2 cursor-pointer d-flex align-items-center'
                     @click='opened.has("certificate") ? opened.delete("certificate") : opened.add("certificate")'
                 >
                     <IconChevronDown v-if='opened.has("certificate")' />
                     <IconChevronRight v-else />
 
                     <span class='mx-2 user-select-none'>TAK Certificate</span>
-                    <CertificateBadge
-                        :certificate='user.certificate'
-                        expired-label='Expired Certificate'
-                    />
+                    <div class='ms-auto d-flex align-items-center gap-2'>
+                        <CertificateBadge
+                            :certificate='user.certificate'
+                            expired-label='Expired Certificate'
+                        />
+                        <CertificateChannelsBadge :certificate='user.certificate' />
+                    </div>
                 </div>
 
                 <div
@@ -276,6 +283,8 @@
                     </div>
                 </div>
 
+                <AdminUserChannels :username='String(route.params.user)' />
+
                 <AdminUserSession :username='String(route.params.user)' />
             </template>
         </div>
@@ -288,7 +297,9 @@ import type { User } from '../../types.ts';
 import CopyField from '../CloudTAK/util/CopyField.vue';
 import StatusDot from '../util/StatusDot.vue';
 import CertificateBadge from '../util/CertificateBadge.vue';
+import CertificateChannelsBadge from '../util/CertificateChannelsBadge.vue';
 import CertificateInfo from '../util/CertificateInfo.vue';
+import AdminUserChannels from './AdminUserChannels.vue';
 import AdminUserSession from './AdminUserSession.vue';
 import {
     TablerInput,

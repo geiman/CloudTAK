@@ -1,0 +1,7 @@
+{
+    "$schema": "../gen/schemas/desktop-schema.json",
+    "identifier": "default",
+    "description": "The web app calls no Tauri APIs; the shell backs browser APIs through its init script",
+    "windows": ["main", "popout-*"],
+    "permissions": []
+}

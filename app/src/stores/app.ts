@@ -5,11 +5,11 @@ import { StatusBar, Style } from '@capacitor/status-bar';
 import KV from '../base/kv.ts';
 import { db, liveQuery } from '../database.ts';
 import { withTimeout } from '../utils/async.ts';
+import { clearPluginFiles } from '../utils/plugin-store.ts';
 import Config from '../base/config.ts';
 import ServerManager from '../base/server.ts';
 import router from '../router.ts';
-import { isNativePlatform, isAndroidPlatform } from '../utils/capacitor.ts';
-import { unregisterPushToken } from '../base/push.ts';
+import { isBundledPlatform, isNativePlatform, isAndroidPlatform } from '../utils/capacitor.ts';
 import { GeolocationPermission } from './device.ts';
 import { server, setSessionRefresher } from '../std.ts';
 
@@ -19,6 +19,9 @@ const REFRESH_RETRY_MS = 10 * 60 * 1000;
 
 let refreshInflight: Promise<string | undefined> | undefined;
 let refreshFailedAt = 0;
+
+let logoutInflight: Promise<void> | undefined;
+let revokeInflight: Promise<void> | undefined;
 
 function decodeToken(token: string): { expiry: number; lifetime: number } {
     const payload = JSON.parse(atob(token.split('.')[1]));
@@ -35,6 +38,7 @@ export type ResolvedThemeMode = 'light' | 'dark';
 // operation can never strand the user on the loading splash.
 const BOOT_LOCAL_TIMEOUT_MS = 2000;
 const BOOT_NETWORK_TIMEOUT_MS = 10000;
+const TEARDOWN_TIMEOUT_MS = 10000;
 
 // Kept outside Pinia state so Vue does not attempt to proxy them.
 let displayStyleSub: Subscription | undefined;
@@ -160,7 +164,7 @@ export const useAppStore = defineStore('cloudtak-app', {
 
             const { value: serverUrl } = await Preferences.get({ key: 'serverUrl' });
             await Preferences.clear();
-            if (isNativePlatform() && serverUrl) {
+            if (isBundledPlatform() && serverUrl) {
                 await Preferences.set({ key: 'serverUrl', value: serverUrl });
             }
 
@@ -170,6 +174,10 @@ export const useAppStore = defineStore('cloudtak-app', {
             } catch (err) {
                 console.warn('Browser storage cleanup did not complete', err);
             }
+
+            await clearPluginFiles().catch((err) => {
+                console.warn('Plugin cleanup did not complete', err);
+            });
 
             await db.delete();
             await db.open();
@@ -291,28 +299,49 @@ export const useAppStore = defineStore('cloudtak-app', {
         // The server terminated this session - nothing to revoke, just wipe
         // the device and return to login
         async sessionRevoked(): Promise<void> {
+            revokeInflight ??= this.revoke();
+            return await revokeInflight;
+        },
+
+        async revoke(): Promise<void> {
+            this.signingOut();
+
+            try {
+                // The Atlas worker must release IndexedDB before it is deleted
+                const { useMapStore } = await import('./map.ts');
+                await withTimeout(useMapStore().destroy(), TEARDOWN_TIMEOUT_MS, 'Map teardown');
+            } catch (err) {
+                console.warn('Map teardown did not complete', err);
+            }
+
+            try {
+                await withTimeout(this.destroySession(), TEARDOWN_TIMEOUT_MS, 'Session wipe');
+            } catch (err) {
+                console.warn('Session wipe did not complete', err);
+            } finally {
+                window.location.href = '/login';
+            }
+        },
+
+        // Swaps the router view for the loading splash so nothing
+        // unauthenticated stays interactive while the session is torn down
+        signingOut(): void {
             this.user = false;
             this.tokenExpiry = null;
             setSessionRefresher(undefined);
-
-            await this.destroySession();
-            window.location.href = '/login';
+            this.loadingStage = 'Signing out…';
+            this.loading = true;
         },
 
         async logout(): Promise<void> {
-            this.user = false;
-            this.tokenExpiry = null;
-            setSessionRefresher(undefined);
+            logoutInflight ??= this.revokeAndLogout();
+            return await logoutInflight;
+        },
 
-            // Drop the device's push registration first; it belongs to this
-            // account, and the next user on the device must register their own
-            try {
-                await withTimeout(unregisterPushToken(), BOOT_NETWORK_TIMEOUT_MS, 'Push unregister');
-            } catch (err) {
-                console.warn('Push unregister did not complete', err);
-            }
+        async revokeAndLogout(): Promise<void> {
+            this.signingOut();
 
-            // Revoke server side so the login and refresh tokens die with the session
+            // Revoke server side so the login tokens and push registration die with the session
             try {
                 const [username, session] = await Promise.all([this.getUsername(), this.getSessionId()]);
                 if (username && session) {
@@ -330,7 +359,7 @@ export const useAppStore = defineStore('cloudtak-app', {
         async bootstrap(): Promise<boolean> {
             this.loadingStage = 'Connecting to server…';
 
-            if (!isNativePlatform()) {
+            if (!isBundledPlatform()) {
                 await this.setServerUrl(window.location.origin);
             } else {
                 const { value } = await Preferences.get({ key: 'serverUrl' });

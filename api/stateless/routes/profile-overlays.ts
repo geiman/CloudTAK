@@ -1,5 +1,5 @@
 import { Static, Type } from '@sinclair/typebox';
-import { BasemapProtocol, TileJSONActions } from '../lib/interface-basemap.js';
+import { BasemapProtocol } from '../lib/interface-basemap.js';
 import { fromProtocol } from '../lib/factory-basemap.js';
 import { basemapTileJSON, profileAssetTileJSON } from '../lib/tilejson.js';
 import type ConfigStateless from '../config.js';
@@ -9,10 +9,10 @@ import Err from '@openaddresses/batch-error';
 import Auth, { AuthUser } from '../../common/auth.js';
 import { BasemapTerrain_Encoding } from '../../common/enums.js';
 import { ProfileOverlay } from '../../common/schema.js';
-import { StandardResponse, ProfileOverlayResponse } from '../../common/types.js';
+import { StandardResponse, ProfileOverlayResponse, BasemapArgs, TileJSONActions } from '../../common/types.js';
 import ConnectionEvents, { ConnectionEventDataType, ConnectionEventAction } from '../lib/connection-events.js';
 import { sql } from 'drizzle-orm';
-import * as Default from '../lib/limits.js';
+import * as Default from '../lib/constants.js';
 
 // Upstream documents vary in shape: only `tiles` is required. Response validation strips unlisted keys.
 const OverlayTileJSON = Type.Object({
@@ -207,6 +207,38 @@ export default async function router(schema: Schema, config: ConfigStateless) {
         }
     });
 
+    await schema.patch('/profile/overlay/order', {
+        name: 'Order Overlays',
+        group: 'ProfileOverlay',
+        description: `
+            Persist the stack order of the user's overlays.
+
+            Ids are given bottom-first and each overlay's pos is set to its index. Basemaps keep
+            their fixed position and may be omitted.
+        `,
+        body: Type.Object({
+            ids: Type.Array(Type.Integer()),
+        }),
+        res: Type.Object({
+            items: Type.Array(ProfileOverlayResponse),
+        }),
+    }, async (req, res) => {
+        try {
+            const user = await Auth.as_user(config, req);
+
+            const items = await overlayControl.reorder(user.email, req.body.ids);
+
+            // Other sessions re-list rather than receiving one event per overlay
+            ConnectionEvents.user(config, user, ConnectionEventDataType.OVERLAY, ConnectionEventAction.UPDATE);
+
+            res.json({
+                items: items.map(overlay => ({ ...overlay, opacity: Number(overlay.opacity) })),
+            });
+        } catch (err) {
+            Err.respond(err, res);
+        }
+    });
+
     await schema.get('/profile/overlay/:overlay', {
         name: 'Get Overlay',
         group: 'ProfileOverlay',
@@ -245,7 +277,11 @@ export default async function router(schema: Schema, config: ConfigStateless) {
             visible: Type.Optional(Type.Boolean()),
             url: Type.Optional(Type.String()),
             mode_id: Type.Optional(Type.String()),
+            parent: Type.Optional(Type.Union([Type.Null(), Type.Integer()], {
+                description: 'Overlay this overlay is nested under. Overlays nest a single level and children are deleted with their parent',
+            })),
             styles: Type.Optional(Type.Array(Type.Unknown())),
+            args: Type.Optional(BasemapArgs),
         }),
         res: AugmentedProfileOverlayResponse,
     }, async (req, res) => {
@@ -293,7 +329,11 @@ export default async function router(schema: Schema, config: ConfigStateless) {
             visible: Type.Optional(Type.Boolean()),
             mode: Type.String(),
             mode_id: Type.Optional(Type.String()),
+            parent: Type.Optional(Type.Union([Type.Null(), Type.Integer()], {
+                description: 'Overlay this overlay is nested under. Overlays nest a single level and children are deleted with their parent',
+            })),
             styles: Type.Optional(Type.Array(Type.Unknown())),
+            args: Type.Optional(BasemapArgs),
             token: Type.Optional(Type.String()),
             url: Type.String(),
         }),
@@ -345,9 +385,13 @@ export default async function router(schema: Schema, config: ConfigStateless) {
         try {
             const user = await Auth.as_user(config, req);
 
-            const overlay = await overlayControl.delete(user.email, parseInt(String(req.query.id)));
+            const id = parseInt(String(req.query.id));
+            const children = await overlayControl.children(user.email, id);
+            const overlay = await overlayControl.delete(user.email, id);
 
-            ConnectionEvents.user(config, user, ConnectionEventDataType.OVERLAY, ConnectionEventAction.DELETE, overlay.id);
+            for (const removed of [...children, overlay]) {
+                ConnectionEvents.user(config, user, ConnectionEventDataType.OVERLAY, ConnectionEventAction.DELETE, removed.id);
+            }
 
             res.json({
                 status: 200,

@@ -1,7 +1,9 @@
 import express from 'express';
 import Schema from '@openaddresses/batch-schema';
+import { Type } from '@sinclair/typebox';
 import cors from 'cors';
 import serverless from '@tak-ps/serverless-http';
+import { SecretsManagerClient, GetSecretValueCommand } from '@aws-sdk/client-secrets-manager';
 import fs from 'node:fs';
 import { parseArgs } from 'node:util';
 
@@ -31,6 +33,14 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     }
 }
 
+if (!process.env.SigningSecret && process.env.StackName) {
+    const secrets = new SecretsManagerClient({ region: process.env.AWS_REGION });
+    const secret = await secrets.send(new GetSecretValueCommand({
+        SecretId: `${process.env.StackName}/api/secret`,
+    }));
+    process.env.SigningSecret = secret.SecretString;
+}
+
 if (!process.env.SigningSecret) throw new Error('SigningSecret env var must be provided');
 if (!process.env.ASSET_BUCKET) throw new Error('ASSET_BUCKET env var must be provided');
 if (!process.env.PMTILES_URL) process.env.PMTILES_URL = 'http://localhost:5002';
@@ -48,9 +58,21 @@ type CliArgs = {
 export const app = express();
 const config = {};
 
+const ErrorResponse = Type.Object({
+    status: Type.Integer(),
+    message: Type.String(),
+});
+
 const schema = new Schema(express.Router(), {
     logging: true,
     limit: 50,
+    error: {
+        400: ErrorResponse,
+        401: ErrorResponse,
+        403: ErrorResponse,
+        404: ErrorResponse,
+        500: ErrorResponse,
+    },
 });
 
 app.disable('x-powered-by');
@@ -92,7 +114,15 @@ await schema.load(
 );
 
 export const handler = serverless(app, {
-    binary: ['application/x-protobuf', 'application/vnd.mapbox-vector-tile', 'image/png', 'image/jpeg', 'image/webp'],
+    binary: [
+        'image/*',
+        'application/x-protobuf',
+        'application/vnd.mapbox-vector-tile',
+        'application/x-pbf',
+        'application/pbf',
+        'application/octet-stream',
+        'binary/octet-stream',
+    ],
 });
 
 const startServer = async () => {
@@ -101,4 +131,4 @@ const startServer = async () => {
     });
 };
 
-startServer();
+await startServer();

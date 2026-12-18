@@ -12,18 +12,606 @@
 
 ### Deprecation Notices
 
-- `GET /api/search/reverse/:long/:lat` endpoint is deprecated and will be removed in v14, use `GET /api/search/reverse/:long/:lat/<type>` instead
 - `Layer.template` is deprecated and will be removed
-- The `external_id` string on CoreEvent & CoreDevice requests & responses is deprecated and will be removed in v14, use `external_id: { system, value }` on requests and `external_ids` on responses
-- ETLs in v14 will be required to declare Named Schemas, single schema support will be removed
-- The Minio Legacy Store will be removed in V14 - Ensure you have migrated to Garage before updating to v14.
-- CoreEntity single external ID support will be removed in v14 - ensure you have migrated to multi-system external IDs before updating to v14.
+- The chat interfaces used by the CloudTAK <= 14.0 web & mobile UI are deprecated and will be removed in v15 - clients must be updated before then
+    - The `/api/profile/chatroom` routes - use `/api/chatroom`
+    - Sending 1:1 chat as a `chat` WebSocket message - use `POST /api/chatroom/:chatroom/message`, Mission Chat is not affected
+    - The `chat` WebSocket event and `chat:receipt` for Chatroom messages - use `chatroom:message` & `chatroom:message:update`
 
 ### Beta Notice
 
 - CoreEvents & CoreDevices are in beta and functionality may change in minor releases. Use with caution in production environments.
 
 ### Pending Release
+
+### v14.17.4 - 2026-12-16
+
+- :bug: Ensure applied iconset is displayed in CoreEvent sidebar
+
+### v14.17.3 - 2026-12-15
+
+- :bug: Fix overlay re-ordering failing on databases where `profile_overlays.id` is a `bigint`
+
+### v14.17.2 - 2026-12-14
+
+- :bug: Fix package-lock sync issue
+
+### v14.17.1 - 2026-12-14
+
+- :rocket: Add Preliminary support for signed OSX binaries for submission to App Store Connect
+
+### v14.17.0 - 2026-12-12
+ 
+- :rocket: Return the Profile `uuid` from the `/api/profile` & `/api/user` routes
+- :rocket: Right align the Certificate & Channels badges in the Admin User view
+- :white_check_mark: Assert the Profile `uuid` in the Profile & User API tests
+- :rocket: Allow editing layer permissions separately from a version bump - Closes: https://github.com/dfpc-coe/CloudTAK/issues/2150
+- :tada: Add Agency provisioning to SCIM - the members of a Group named `<prefix><Agency ID>` become the members of that Agency, stored in the new `profile_agency` table. Agency Admin access is not changed. Off by default, the prefix defaults to `agency_`
+- :tada: Add TAK Server Group provisioning to SCIM - a Group named `<prefix><TAK Server Group>` is stored with its members in the new `scim_group` & `scim_group_member` tables and addressed by a stable ID, a `_READ` or `_WRITE` suffix limits it to that direction. Off by default, the prefix defaults to `tak_`
+- :tada: `UI` Add Agency & TAK Server Group provisioning to the SCIM Admin Config, a change that replaces the stored Groups has to be confirmed with a second save
+- :rocket: Replace the `channel` table with `scim_group` - every 5 minutes it mirrors the TAK Server Groups, or while TAK Server Group provisioning is enabled, sets the bitpos, type & description the TAK Server reports on the provisioned Groups of the same name
+- :rocket: Groups mirrored from the TAK Server and Groups of the Identity Provider are never mixed - enabling or disabling TAK Server Group provisioning, or changing its prefix, removes the Groups of the other and syncs immediately
+- :rocket: SCIM Group names, prefixes & the `_READ`/`_WRITE` suffix are case sensitive, matching the TAK Server - member usernames remain case insensitive
+- :rocket: Creating a SCIM Group that already exists returns the existing Group instead of a `409`, concurrent creates of the same Group return a single Group
+- :rocket: `scim::agency::prefix` & `scim::group::prefix` can no longer be saved empty
+
+### v14.16.0 - 2026-12-11
+
+> [!WARNING]
+> Usernames are case insensitive as of this release. The database migration lowercases every username and merges
+> accounts that differed only by case - this cannot be undone, back up your database before updating.
+>
+> After updating, run the one-off script in `migrations/v14.16.0/` to move user uploads in S3 to their lowercase
+> `profile/<username>/` prefix - until it has run, users whose username contained a capital letter cannot open their files.
+>
+> Users whose username contained a capital letter are given a new TAK UID (`ANDROID-CloudTAK-<username>`).
+
+- :rocket: Usernames are case insensitive - logins, the `/api/user/:username` routes & SCIM resolve any casing to a single lowercase account
+- :rocket: Profiles have a stable `uuid` and store the SCIM `externalId` of the Identity Provider that provisioned them, `externalId eq` filters match on it
+- :bug: Data Package ownership is compared case insensitively against the TAK Server submitter
+- :bug: Only run `patch-package` on install inside the CloudTAK repo - Plugins that depend on `@tak-ps/cloudtak` failed to `npm ci` with `patch-package: not found`
+- :bug: Fix CSV escaping issues when importing environment data into a layer
+- :rocket: Remove the legacy `std()` API handler and fully migrate to the strongly typed `server()` calls
+- :rocket: Return human readable network errors instead of parse errors when there is a network call failure that is displayed to the user
+
+### v14.15.1 - 2026-12-11
+
+- :tada: Each Form Response has its own shareable URL, `/forms/:form/responses/:response`, with a Copy Link button
+- :tada: Layer Environment inputs hinted with `'@widget': 'icon'` are edited with the Icon picker, including inside table rows
+
+### v14.15.0 - 2026-12-10
+
+- :tada: Installed Plugins are checked against the server on start & each time the app returns to the foreground - a Plugin the server has removed or disabled is unloaded and an updated bundle is downloaded to run on the next start
+- :tada: The Plugins settings menu shows a `Restart to update` button when a new version of a running Plugin has been downloaded, or `Update unavailable` when the new version requires a different CloudTAK version
+- :rocket: Installed Plugins are recorded in the local database with bundles stored by hash - existing installs are migrated automatically
+- :rocket: Loading installed Plugins no longer blocks app start
+- :rocket: Clearing local app data now also removes downloaded Plugin bundles
+- :rocket: Remove `api_version` from the Plugin manifest, the `plugin` table & the `/api/plugin` responses - compatibility is declared by the `cloudtak` semver range alone
+- :tada: The Forms page now has shareable URLs: `/forms`, `/forms/new`, `/forms/:form/responses` & `/forms/:form/edit`
+- :bug: Keep the main menu clear of the bottom map inset & the right safe area
+- :bug: Read the previous route from `window.history.state` for back button handling
+- :arrow_up: Update Core & Cloud dependencies
+
+### v14.14.0 - 2026-12-09
+
+- :rocket: A CoT delivered to many connected users is parsed, converted to GeoJSON & serialized once by the stateful task instead of once per user
+- :rocket: The stateful task logs a once-a-minute `stats` line: connections, WebSocket clients, CoTs received, parse cache hit rate & event loop delay
+- :bug: Probe the TAK server with the admin cert (which should always return) to see if the certificate is invalid or if the TAK server is down
+- :tada: Selecting a Form on the Forms page now lists its Responses, with the ability to view, edit & delete them
+- :tada: Add a `Fill In` button to each Form on the Forms page & a `New Response` button to the Response list to submit a Response without an associated Event
+- :rocket: Use the `TablerTableHeader` & `TablerTableFooter` components from `@tak-ps/vue-tabler` in place of local copies
+- :rocket: Make the `POST /api/proxy` response size limit and timeout configurable via `proxy::max_response_bytes` & `proxy::timeout_ms`, editable from the Plugin Proxy admin config
+- :rocket: `proxy::whitelist` entries are now objects (`{ origin, max_response_bytes?, timeout_ms? }`) that can override either limit per origin - existing whitelists are migrated automatically. Clients that set `proxy::whitelist` via `/api/config` must now send objects instead of strings
+- :rocket: `POST /api/proxy` now returns a `504` when the upstream does not respond within the configured timeout
+- :rocket: Redesign the Admin config pages with a consistent card layout
+
+### v14.13.1 - 2026-12-08
+
+- :bug: Allow Octet-Stream tiles in PMTiles Task
+
+### v14.13.0 - 2026-12-08
+
+- :tada: Introduce Core Event retention policy - closed Events are removed a configurable number of days after they end, open Events are never removed
+- :tada: Introduce StyleJSON import - Closes https://github.com/dfpc-coe/CloudTAK/issues/676
+- :tada: Automatically add Cloud Optimized imported files to the map as Overlays - Closes https://github.com/dfpc-coe/CloudTAK/issues/581
+- :rocket: Introduce `<sensor>` support when the user is livestreaming and device hardware allows it
+- :bug: Single Service Worker Version Check - Closes: https://github.com/dfpc-coe/CloudTAK/issues/1670
+- :bug: Fix bug in vue-tabler that would result in menu icons not being clickable in the PWA
+- :bug: Ensure `missionpackage` keyword is retained when changing keywords
+
+### v14.12.1 - 2026-12-08
+
+- :bug: Keyboard would occasionally cover content after Cap9 upgrade
+
+### v14.12.0 - 2026-12-07
+
+- :tada: Send a push notification to a user's mobile devices when they receive a Chat message, unless they have muted the Chatroom
+- :rocket: Push notification devices are now registered on the Login Session via `PATCH /api/user/:username/session/:session` and are removed when the session ends
+- :rocket: `GET /api/user/:username/session` now returns `push` to indicate which sessions receive push notifications
+- :rocket: `push` is no longer a Paging Source type on `/api/profile/paging` - existing push registrations are removed by a migration and devices re-register on next launch
+- :white_check_mark: Add tests for Chat push notifications and Login Session device registration
+
+### v14.11.5 - 2026-12-07
+
+- :bug: The introduction of tile cache controls resulted in an unreliable refresh policy - Closes: https://github.com/dfpc-coe/CloudTAK/issues/1624
+
+### v14.11.4 - 2026-12-07
+
+- :rocket: Create Android Notification Channels on launch
+
+### v14.11.3 - 2026-12-07
+
+- :rocket: Pin XCode build to 27
+
+### v14.11.2 - 2026-12-07
+
+- :rocket: Add Notes to CapGo build output
+
+### v14.11.1 - 2026-12-07
+
+- :rocket: Update CapGo Builder to use AWS stored app secrets
+
+### v14.11.0 - 2026-12-07
+
+- :tada: Implement a Share To target when sharing files on mobile
+- :rocket: Add support for SVG Iconset Imports
+- :rocket: Use the Icon name as the default callsign instead of "New Feature" if a point is being dropped w/ an icon
+- :tada: Desktop: Add `File → Location Source…` to choose between System Location, Automatic, or a specific USB/Bluetooth NMEA GPS receiver, with live fix status
+- :tada: Desktop: Feed `navigator.geolocation` from a serial NMEA GPS receiver, falling back to System Location when the receiver is silent for 15 seconds
+- :tada: Desktop: Support the Garmin GPS 18x USB, including a udev rule in the `.deb` so it can be opened without the `dialout` group
+- :tada: Desktop: Open app pages (Video Wall, admin, forms) in a second desktop window; external links open in the system browser
+- :tada: Desktop: Honour the Display → Wake Lock setting with an OS display lock
+- :rocket: Desktop: Show the reason in the Location Source dialog when a GPS receiver cannot be opened
+- :rocket: Desktop: Track zoom level per window
+- :pencil2: Rewrite the `app/` README
+
+### v14.10.0 - 2026-12-05
+
+- :rocket: Add Point Snapping Support
+- :rocket: Add Undo/Repo Support
+- :bug: Fix bug where radial menu would open after dropping a point if a clickable overlay was present
+
+### v14.9.0 - 2026-12-04
+
+- :arrow_up: Update to Capacitor 9 - mobile builds now require iOS 16+ & Android 8.0+ (API 26), and target Android 17 (API 37)
+
+### v14.8.2 - 2026-12-04
+
+- :rocket: introduce true north angle to destination when navigating as the crow flies
+- :rocket: Add NavTo buttons on CoreEvent & CoreDevice
+- :rocket: Support GPX import in events processor
+
+### v14.8.1 - 2026-12-04
+
+- :bug: Stack updates no longer reset the API & Events services to their starting task count: `DesiredCount` is left to autoscaling and `ApiDesiredCount` is the autoscaling minimum
+- :rocket: API ELB health check tolerates a busy task: 10s timeout, 5 consecutive failures before a task is replaced
+
+### v14.8.0 - 2026-12-04
+
+- :tada: Importing an ArcGIS FeatureServer or MapServer layer as a basemap returns the images its style draws with as an Iconset, and the style's `icon-image` & `fill-pattern` reference them as `<iconset uid>:<icon name>`
+- :tada: `POST /api/basemap` accepts an Iconset with its Icons in `iconset` and creates it alongside a Vector basemap, removing it again if the basemap cannot be created
+- :tada: The basemap editor previews the icons that will be imported with a basemap
+- :tada: The feature view shows the Overlay or Basemap a feature was rendered from and links to it
+- :rocket: `/menu/overlays?overlay=<id>` opens the Overlays menu with that overlay expanded
+- :rocket: Icons shown in the UI are outlined so that white or black icons stay visible in both the light & dark themes
+- :rocket: Responses from external services (ArcGIS, TileJSON, Integration READMEs) are size limited and are fetched through `@tak-ps/node-safeurl`
+- :rocket: The ArcGIS token is only sent to image URLs on the same origin as the service
+- :rocket: API limits are collected in `api/stateless/lib/constants.ts`, renamed from `limits.ts`
+- :rocket: GeoPDF imports render the page once at a DPI matched to a web mercator zoom level and store tiles as WebP
+- :white_check_mark: Add tests for ESRI Iconset generation, basemap Iconset creation and ESRI auth header scoping
+- :arrow_up: Update `@tak-ps/node-safeurl` to `1.10.0`
+
+### v14.7.0 - 2026-12-03
+
+- :arrow_up: Update MediaMTX to latest version
+- :rocket: Add `cloudtak` SemVer field to allow plugins to specify their required CloudTAK Client UI version
+- :rocket: Per Plugin server side settings storage, exposed to bundles as `api.settings` - Closes: https://github.com/dfpc-coe/CloudTAK/issues/2096
+- :rocket: Share `maplibre-gl` with runtime plugin bundles so they can register custom protocols - Closes: https://github.com/dfpc-coe/CloudTAK/issues/2084
+
+### v14.6.1 - 2026-12-01
+
+- :bug: remove video element after stream ends - Closes: https://github.com/dfpc-coe/CloudTAK/issues/2098
+- :rocket: Better video resume if the app is backgrounded and restored
+- :rocket: Use status bar css variable to pad modals - Closes: https://github.com/dfpc-coe/CloudTAK/issues/2095
+- :arrow_up: Update NodeTAK to write fully formed video config to the legacy API - Closes: https://github.com/dfpc-coe/CloudTAK/issues/1347 Closes: github.com/dfpc-coe/CloudTAK/issues/373
+
+### v14.6.0 - 2026-11-30
+
+- :tada: Support child/parent relationships on profile overlays in the API & Database
+- :tada: Allow a user to create a personal live stream to quickly get a video feed populating on the map from an EUD
+- :rocket: Tweak Fav/Star UX for icon selection - Closes: https://github.com/dfpc-coe/CloudTAK/issues/2092
+- :tada: A live stream is attached to the user's own position report, so anyone who can see the user on the map can open their camera, and is withdrawn when the stream stops
+- :tada: A red `LIVE` map control is shown for as long as the device is streaming and returns to the stream menu
+- :rocket: `POST /api/video/lease` returns the stream & read credentials issued for a `secure` lease instead of the lease as it was before they were generated
+- :rocket: Live stream failures report why the media server could not be reached, refused the stream or timed out instead of a generic connection error
+- :rocket: The iOS & Android apps request microphone access for live stream audio
+- :rocket: The icon picker marks favorite icons with a star in place of a per-icon toggle button
+- :rocket: The Events task uses Node's built in `fs.glob` & `fs.rm` in place of `glob` & `rimraf`, and the Retention task is built with `tsc` in place of `tsup`
+- :arrow_up: Update `@openaddresses/batch-schema` to `10.32.0`
+
+### v14.5.2 - 2026-11-30
+
+- :rocket: If the user is in sticky mode, IE location following, when the user leaves the app, jump back to an updated user location when the user returns. If the user is not in sticky mode, IE they panned to a custom location, jump back to the custom location when the user returns.
+
+### v14.5.1 - 2026-11-29
+
+- :tada: Add a `controls` Plugin API for adding buttons, in shared or separate groups, to the map control column - CloudTAK's own controls now use it
+
+### v14.5.0 - 2026-11-29
+
+- :rocket: Expand the Menu API to allow all options that native menu options use
+- :tada: Add support for automatically converting ESRI Style documents to MapLibre Styles
+
+### v14.4.2 - 2026-11-27
+
+- :rocket: Don't default to compass on when the app first launches
+- :rocket: Allow shared files to access iconsets associated with them automatically
+
+### v14.4.1 - 2026-11-27
+
+- :bug: Logging out always returns to the login page: the device wipe now runs once, behind a `Signing out…` screen, instead of racing a second wipe triggered by the server's session revocation and stranding the user on an unauthenticated map - Closes: https://github.com/dfpc-coe/CloudTAK/issues/2064 Closes: https://github.com/dfpc-coe/CloudTAK/issues/1970 Closes: https://github.com/dfpc-coe/CloudTAK/issues/1889 Closes: https://github.com/dfpc-coe/CloudTAK/issues/1774
+- :bug: An expired or revoked session no longer shows `Maximum call stack size exceeded` on the login page: the Atlas worker handle is kept out of reactive state so tearing down the map cannot recurse - Closes: https://github.com/dfpc-coe/CloudTAK/issues/2014 Closes: https://github.com/dfpc-coe/CloudTAK/issues/1649
+
+### v14.4.0 - 2026-11-26
+
+- :tada: Only one session of a user broadcasts their location - the server picks the browser, iOS or Android session with the best position, so the marker no longer jumps between devices. The GPS panel shows which device is sharing and offers `Take over` - Closes: https://github.com/dfpc-coe/CloudTAK/issues/2051 Closes: https://github.com/dfpc-coe/CloudTAK/issues/1883
+- :tada: A user's other sessions stay on the map as plain markers named after the device they are running on - Closes: https://github.com/dfpc-coe/CloudTAK/issues/1775
+- :tada: The map centres on the user's location on launch and on return to the foreground, then follows it while it stays near the centre of the view. Panning away releases the follow and the locate button restores it - Closes: https://github.com/dfpc-coe/CloudTAK/issues/1434
+- :rocket: The follow rotates the map to the device compass when one is available, and the rotation now glides between compass readings instead of stepping
+- :rocket: A session without a GPS fix or manual location still registers with the TAK Server at `0,0`, but no longer overrides a position reported by another of the user's sessions
+- :bug: Allow the public `login::*` config keys to be read without credentials so custom login page branding is applied again - Closes: https://github.com/dfpc-coe/CloudTAK/issues/2063
+- :bug: Numeric inputs for sensor range & azimuth, basemap update frequency and composite layer opacity no longer store an empty or non-numeric value
+- :arrow_up: Update `@tak-ps/vue-tabler` to `6.0.0`
+
+### v14.3.0 - 2026-11-26
+
+- :tada: Introduce Tauri Beta which will replace the original CloudTAK-Native for desktop use
+- :rocket: Add 3rd state to show that the app is connecting
+
+### v14.2.0 - 2026-11-25
+
+- :tada: Plugins can now be loaded at runtime, including on iOS & Android, instead of being compiled into the web build. Plugins are in beta and the plugin API may change between releases
+- :tada: Add a `Plugins` page under `Settings` where a user chooses which enabled plugins to load. A loaded plugin is stored on the device after a confirmation prompt, is loaded again on every start, including offline, and is removed if an administrator disables or deletes it
+- :tada: Administrators upload a plugin as a single `.tar.gz` containing `manifest.json` & `index.js` via `POST /api/plugin/bundle`, which creates the plugin named in the manifest or replaces its current version. The manifest carries the name, version, `sha256` of `index.js` and optional description, author, license, homepage & logo
+- :rocket: `POST /api/plugin` and `POST /api/plugin/:plugin/bundle` are removed in favour of `POST /api/plugin/bundle`, and `PATCH /api/plugin/:plugin` now only enables or disables a plugin
+- :rocket: Plugin names must now be unique - existing duplicates have their id appended by the migration
+- :rocket: Allow `blob:` in the `script-src` Content Security Policy so stored plugin bundles can be imported
+- :tada: Menus on mobile can be dragged down by their header to any height and dismissed with a swipe. A flick carries the menu to half height or back to full, the map behind a shortened menu stays interactive, and the menu fades out as it is swiped closed
+- :arrow_up: Update `@tak-ps/vue-tabler` to `5.14.0` for swipeable modals
+
+### v14.1.1 - 2026-11-24
+
+- :rocket: Allow plugins to style breadcrumb history points
+- :bug: Add `key` to LayerTaskUpdateModal to ensure mass updates succeed - Closes: https://github.com/dfpc-coe/CloudTAK/issues/2068
+- :bug: Ensure styles array is reset on any basemap change - Closes: https://github.com/dfpc-coe/CloudTAK/issues/2066
+
+### v14.1.0 - 2026-11-24
+
+- :tada: Chatrooms are now stored by CloudTAK and shared by their members instead of mirrored per user from GeoChat - users of the same server message each other directly, everyone else is reached through GeoChat on the TAK Server - Ref: https://github.com/dfpc-coe/CloudTAK/issues/1147
+- :tada: Create Groups, manage their members, mute Chatrooms, reply to, edit, delete, react to & search messages and page through history
+- :rocket: Chat is sent over `POST /api/chatroom/:chatroom/message` and received as `chatroom:message` & `chatroom:message:update` WebSocket events - the `/api/chatroom` routes replace `/api/profile/chatroom`
+- :rocket: The `/api/profile/chatroom` routes, 1:1 chat sent over the WebSocket and the `chat` & `chat:receipt` WebSocket events keep working for clients on the CloudTAK <= 14.0 UI - deprecated, to be removed in v15
+- :bug: The sender of a GeoChat is resolved from its remarks source & event UID as ATAK does, a 1:1 chat addressed to its own sender (TAK Aware) is no longer filed as a group and group members are read from `chatgrp` when the hierarchy lists none
+- :arrow_up: Update `@tak-ps/node-cot` to `14.61.0`
+
+### v14.0.1 - 2026-11-23
+
+- :bug: Fix issue where Data Sync add content would race the content itself, resulting in data sync content potentially being added to the personal feature store - Closes: https://github.com/dfpc-coe/CloudTAK/issues/1813 Closes: https://github.com/dfpc-coe/CloudTAK/issues/1882
+- :rocket: UI Improvements for point dropper - Closes: https://github.com/dfpc-coe/CloudTAK/issues/2061
+- :rocket: Allow PATCHing admin incoming/outgoing config - Closes: https://github.com/dfpc-coe/CloudTAK/issues/2042
+
+### v14.0.0 - 2026-11-22
+
+> [!WARNING]
+> This release requires ETLs to be on ETL-Base v11 or higher
+> Minio Docker must be migrated to garage before upgrading to v14
+
+- :rocket: **Breaking** Remove the `GET /api/search/reverse/:long/:lat` endpoint - use the per-type `GET /api/search/reverse/:long/:lat/<sun|magnetic|weather|reverse|elevation>` endpoints
+- :rocket: **Breaking** Remove the `GET /api/fonts/:fontstack/:start-:end.pbf` glyph endpoint and the bundled API glyph files - the web app draws labels from bundled font files via the style `font-faces` property and no longer caches glyphs in the service worker
+- :rocket: **Breaking** Remove the `GET /api/basemap/:basemapid/tiles` and `GET /api/basemap/:basemapid/tiles/:z/:x/:y` proxy routes along with the API side tile proxying code - basemap TileJSON and tiles are served by the PMTiles tile server at `/tiles/basemap/:basemapid/tiles[/:z/:x/:y]`, the web app resolves `/api/basemap/:id/tiles` overlay URLs against the tile server
+- :rocket: **Breaking** Remove the deprecated `external_id` string from CoreEvent & CoreDevice requests & responses - send `external_id: { system, value }` and read `external_ids`; Layer Maps saved with the pre-system bare string `external_id` form are no longer accepted
+- :rocket: **Breaking** Task Capabilities must declare Named Output schemas - a Task returning a single unnamed Output schema is rejected with a 400
+- :rocket: **Breaking** Remove the legacy MinIO store - the `minio-legacy` & `migrate` Docker Compose services and `./cloudtak.sh migrate-store` are gone, `start` & `update` refuse to run while `.docker-store` exists until it is migrated with a v13 checkout
+
+### v13.128.0 - 2026-11-22
+
+- :tada: Add a `variant` query parameter to the `GET /api/iconset/:iconset?format=zip` export: `tak` (default) converts every icon to PNG for TAK clients, `cloudtak` keeps the original files including SVGs
+- :tada: Iconset download button is now a dropdown offering "TAK Compatible" or "Full CloudTAK" exports
+- :bug: Iconset zip exports are no longer truncated at 1,000 icons
+- :bug: Icons referenced with an `.svg` extension now resolve from the offline icon cache instead of relying on a network fallback
+- :rocket: Consolidate icon key normalisation, icon API calls, built-in sprite caching and iconset resync behind the `Icon`, `Sprite` and `IconManager` modules
+- :rocket: Share iconset and icon listing between the icon pickers via a `useIconsetIcons` composable
+- :white_check_mark: Add tests for the full CloudTAK iconset export and icon key normalisation
+- :bug: Fix the Data Sync Invite QR Code showing a broken image for password protected Data Syncs (#2032)
+- :bug: Fix a newly created Data Sync occasionally reporting "Overlay was created but could not be loaded"
+- :rocket: Move Data Sync creation from a modal to a `New Data Sync` menu sidebar
+- :rocket: Allow retrying the map load of a newly created Data Sync without creating it a second time
+- :rocket: The login token is no longer included in the Invite QR Code image URL
+- :rocket: Migrate the PMTiles, Events & Retention tasks from ESLint to OXLint to match the API
+- :arrow_up: Update PMTiles `@maplibre/geojson-vt` to v7
+
+### v13.127.0 - 2026-11-21
+
+- :tada: Redesign Iconset List UX to be combined into a single searchable menu instead of two seperate tabs
+- :tada: Redesigned iconset view that supports folder editing
+- :tada: Allow dropping multiple points via the native point dropper tool
+- :tada: Allow setting an icon from the point dropper
+- :tada: Support dropping a point from a single icon menu page
+
+### v13.126.0 - 2026-11-21
+
+- :tada: Introduce Initial Plugin Management APIs for future stand-alone plugins
+- :rocket: Redesign Admin Overview page to allow linking to a specific CloudTAK server setting section
+
+### v13.125.0 - 2026-11-17
+
+- :rocket: Add background downloading on iOS and Android w/ Download Notifications
+- :rocket: Add British National Grid to supported coordinates
+- :rocket: Restrict database ingress to the API & Stateful services and export the database Security Group
+- :rocket: Retain database backups for 14 days, export PostgreSQL logs & snapshot on delete/replace
+- :rocket: Pin ELB HTTPS listener to a TLS 1.2+ policy and drop invalid header fields
+- :rocket: Scope API Task Role & ETL Role IAM permissions to Layer resources
+- :rocket: Remove unused Secrets Manager & KMS permissions from the Events & Retention Task Roles
+- :rocket: Mail: require TLS, drop mail failing both SPF & DKIM, publish SPF & `p=reject` DMARC records
+
+### v13.124.0 - 2026-11-17
+
+- :arrow_up: Migrate to TS7 for blazing build times - `tsc` is TypeScript 7.0 via `@typescript/native`, tools that need the compiler API (ESLint, `vue-tsc`, TypeDoc) stay on the TypeScript 6 API
+- :arrow_up: Migrate the API off ESLint onto OXLint for blazing lint times
+- :bug: Fix numerous small bugs in the codebase surfaced by OXLint
+- :bug: Paging verification codes are accepted for one 30 second period either side of the current one - the tolerance was never applied, so a code expired at the end of the period it was sent in
+
+### v13.123.2 - 2026-11-17
+
+- :bug: Generate Links that are valid in ATAK
+
+### v13.123.1 - 2026-11-16
+
+- :rocket: Consolidate Permissions
+- :bug: Rectify Mission Changes API call body against TAK Server generated schema
+
+### v13.123.0 - 2026-11-16
+
+- :tada: `API` Core Devices accept a `stale` number of seconds - the Device is no longer broadcast to TAK clients once that long has passed since it was last updated, until its next update. The value is stored on the Core Entity so other kinds can adopt it
+- :rocket: `API` A Core Device without a `stale` is broadcast with a 30 second stale time in place of 30 minutes, so a Device that loses its location or is deleted drops from TAK clients promptly
+- :rocket: `API` Route `security` declarations are now enforced by `@openaddresses/batch-schema` before a request body is parsed or validated - a route without a declaration accepts users only, and every route that accepts Layer, Connection or other resource tokens, a `token` query parameter, or requires a System Administrator declares it via `Auth.security()`
+- :rocket: `API` The token of a request is parsed once and shared by every `Auth` call of a route handler
+- :rocket: `API` An unauthenticated request now receives its `401` before any validation error, with a `WWW-Authenticate` header
+
+### v13.122.8 - 2026-11-10
+
+- :rocket: Display and allow filtering by Layer ID
+
+### v13.122.7 - 2026-11-10
+
+- :rocket: Include Auth Information for failing requests
+
+### v13.122.6 - 2026-11-10
+
+- :bug: HTTP Clients were reused and would then have a potential request killed if it was cutoff by the 60s ALB timeout for the hub
+- :bug: Add 8 sec timeouts to Tile Lambda internal timeouts
+- :bug: Cache empty feature collections
+
+### v13.122.5 - 2026-11-09
+
+- :rocket: Allow users to configure desired notifications.
+
+### v13.122.4 - 2026-11-09
+
+- :rocket: Add support for ephemeral PolyLines via node-cot
+
+### v13.122.3 - 2026-11-09
+
+- :bug: Ensure enter submits the password when joining a password protected Data Sync - Closes: https://github.com/dfpc-coe/CloudTAK/issues/2026
+
+### v13.122.2 - 2026-11-08
+
+- :bug: Ensure app can't be built with plugins
+
+### v13.122.1 - 2026-11-08
+
+- :arrow_up: Update etl-base & node-cot to latest versions
+
+### v13.122.0 - 2026-11-08
+
+- :rocket: Refactor lower tabs into top level tabs for better visibility and discoverability of features
+- :rocket: Redesign Links & Data Syncs property panels to be more visually consistent
+- :tada: Introduce Core Event Timeline APIs for storing timelined events related to an Entity
+
+### v13.121.1 - 2026-11-07
+
+- :rocket: Migrate PMTile Tile utilities into the `@tak-ps/node-tiles` library for better unit testing and common usage across the API and ETL tasks
+- :arrow_up: Update all Lambda runtimes to Node 26
+
+### v13.121.0 - 2026-11-05
+
+- :tada: Introduce Slope & Composite Raster Layers
+- :bug: Data Sync names are trimmed on creation and existing names are trimmed by migration - TAK Server stores mission names trimmed but matches `<dest mission>` exactly, so a padded name left every Layer CoT brokered outside the Mission
+- :rocket: Layer CoTs submitted to a Data Sync are addressed by Mission GUID (`<dest mission-guid>`) rather than name, falling back to the trimmed name for Data Syncs without a stored GUID
+
+### v13.120.0 - 2026-11-05
+
+- :bug: Data Sync chat input is hidden unless the user is subscribed with `MISSION_WRITE` - TAK Server silently drops mission chat from read-only subscribers
+- :rocket: Subscribing to a Data Sync fetches the caller's role once instead of three times - `Subscription.load` skips the role refresh it just performed and `Subscription.update` adopts the stored role when another instance already applied the same subscription change
+- :tada: `PATCH /api/marti/missions/:guid` accepts `defaultRole` and a `password` (a string sets or replaces it, `null` removes it); the Mission response includes `defaultRole` (#2008)
+- :tada: Data Sync info screen shows the default subscriber role & password state with Set/Change/Remove controls for users with `MISSION_SET_ROLE` / `MISSION_SET_PASSWORD` (#2008)
+- :bug: Data Sync "Remove User" now removes the target subscriber (via a role-less TAK Server `PUT .../role`) instead of silently unsubscribing only the caller's own session; the button is gated on `MISSION_SET_ROLE` and failures are shown in the Users list (#2010)
+
+### v13.119.0 - 2026-11-03
+
+- :tada: Introduce new Appearance Menu
+- :rocket: Circle mode now snaps the center point to nearby feature vertices using the Terra-Draw 1.39.0 circle snapping options
+- :bug: Data Sync invite list hides current subscribers and pending invitees, re-inviting shows the server error instead of failing silently (#2009)
+
+### v13.118.1 - 2026-11-02
+
+- :rocket: Add additional Filter options when nominating an Event to a board
+
+### v13.118.0 - 2026-11-02
+
+- :tada: Unify the `Your Features` and `Devices` menus into a single `Features` menu with `Features`, `Events` & `Devices` tabs - `/menu/devices` redirects to `/menu/features/devices`
+
+### v13.117.2 - 2026-11-02
+
+- :rocket: Improve rendering performance on iOS by introduing a Feature Queue to avoid bottlenecking on indexDB
+
+### v13.117.1 - 2026-11-01
+
+- :bug: Pass `API_URL` to the Docker Compose `tiles` service so the PMTiles server can resolve basemap config (#1993)
+
+### v13.117.0 - 2026-10-31
+
+- :tada: Import WMTS capabilities URLs as basemaps (RESTful tile templates and KVP GetTile, Web Mercator tile matrix sets, `?layer=` selection)
+- :bug: Return a 400 with a clear message instead of a 500 when a basemap import URL returns XML, HTML or malformed JSON (#1989)
+- :rocket: `GET /api/basemap/:basemapid` accepts basemap sharing tokens so tile servers can resolve basemap config with the token they are handed
+- :tada: PMTiles tile server serves CloudTAK basemap TileJSON and tiles at `/tiles/basemap/:basemapid/tiles[/:z/:x/:y]`, mirroring the API routes: bearer or `?token=` auth, sharing tokens, owner/admin scoping, ESRI metadata merge, hosted upstream TileJSON, bounds short-circuit and zxy/hosted/MapServer/ImageServer/FeatureServer tile proxying, with basemap config cached in memory per container
+- :rocket: Expose `tilejson` on Basemap responses so tile servers can resolve hosted upstream TileJSON
+- :bug: Apply the SSRF URL check to ESRI layer metadata lookups, which previously bypassed it via esri-dump
+- :rocket: Add PMTiles API Gateway HTTP status widget to the ELB CloudWatch dashboard
+- :rocket: Basemap TileJSON and ATAK share URLs advertise tiles on the PMTiles tile server instead of the API - basemap edits and sharing revocations take up to 60 seconds to reach warm tile server containers
+- :rocket: PMTiles Lambda runs with 1536 MB, a 30 second timeout matching the API Gateway cap, a reserved concurrency ceiling (`PMTilesReservedConcurrency`) and a `live` alias with provisioned concurrency (`PMTilesProvisionedConcurrency`) so the first tile after idle is not a cold start
+- :rocket: PMTiles tile server returns 413 for proxied or rendered tiles over the 6 MiB Lambda response limit instead of failing the invocation
+- :bug: Archive 2D line and polygon CoTs to `connection_features` by padding a Z coordinate, dedupe repeated UIDs within a batch, and persist `enabled_geofence` from the CoT instead of resetting it on every archive
+
+### v13.116.1 - 2026-10-30
+
+- :rocket: Improvements to Rendering Performance
+- :bug: Fix double unit conversion in terrain elevation display
+
+### v13.116.0 - 2026-10-27
+
+- :bug: Improve History Performance
+- :tada: Add `profile` Plugin API to pulling user preferences
+
+### v13.115.1 - 2026-10-27
+
+- :bug: The Mission Archive API doesn't support GUIDs which would result in the download silently failing - Closes: Mission *Download Archive* returns an empty file #1977
+
+### v13.115.0 - 2026-10-27
+
+- :tada: `API` Add `GET /api/marti/cot` to list every CoT event visible to the user within a time window of at most 24 hours (`start`/`end` or `secago`), optionally restricted to a `bbox` - backed by the TAK Server `/Marti/api/cot/sa` query
+- :tada: `UI` Breadcrumb trails are now built from a local `feature_history` table of discrete timestamped points - hovering a point shows who/when, clicking it opens the properties that CoT reported at that moment; the dashed trail line is derived from the same points
+- :tada: `UI` The History menu can load every CoT's history for a time window (optionally only the current map view) alongside the existing per-CoT history loader in the CoT view
+- :tada: `PluginAPI` Add `cot.historyAll()` plus `breadcrumb.history.{load,loadAll,list,stream,clear}` and a `breadcrumb.history.popup` renderer registry so plugins can surface their own properties on hovered history points - existing `cot.history()` and `breadcrumb.live.*` are unchanged
+- :arrow_up: `API` Update `@tak-ps/node-tak` to `^12.32.0` for the `Query.saFeats` Situational Awareness client
+
+### v13.114.2 - 2026-10-26
+
+- :tada: Clicking on the name of the mission zooms to the mission extent
+- :rocket: Show labels next to Data Sync tabs when the sidebar is wide enough to avoid truncation, and show the tab icon only when the sidebar is narrow
+- :rocket: Only load the last 7 days of changes by default in the Mission Timeline view
+- :tada: `API` CoreEvent & CoreDevice `links` accept `tel:` URLs alongside `https://` so a marker can carry a tappable phone number - ATAK opens the `r-u` link in the dialer, which no longer carries a `text/html` mime (#1954)
+- :rocket: `UI` Core Entity `tel:` links show a phone icon and open in the current window
+
+### v13.114.1 - 2026-10-26
+
+- :rocket: Remove need to Glyphs API entirely
+
+### v13.114.0 - 2026-10-26
+
+- :bug: `API` Mission file uploads (`POST /api/marti/missions/:guid/upload`) of text, XML, JSON & `application/octet-stream` files reached TAK Server as empty bodies and were rejected - the global body parsers consumed the raw request stream before it could be forwarded
+- :rocket: `API` `POST /api/marti/missions/:guid/upload` now accepts a `multipart/form-data` upload like every other file route - the file is staged on disk so TAK Server receives the required `Content-Length`; the `name` query param is now an optional override of the form file name
+- :rocket: `UI` Mission file uploads use the standard multipart upload flow
+- :bug: `UI` Failed Mission file uploads show the API error message instead of the bare HTTP status text
+- :rocket: `UI` Map labels are drawn from a bundled Open Sans Bold font via the style `font-faces` property instead of glyph ranges fetched from `/api/fonts`, so labels never wait on the network
+- :rocket: `UI` Background location now has its own prominent disclosure, shown immediately after the foreground location grant and again before every settings hand-off from Settings > Permissions, to satisfy the Google Play User Data policy - the shared `LocationDisclosure` component names background use ("even when the app is closed or not in use") and requires an explicit `Agree and continue`
+- :bug: `UI` On Android, Settings > Permissions showed no action for Background Location until it had been denied once, leaving users who chose "While using the app" with no way to upgrade from inside the app
+
+### v13.113.0 - 2026-10-22
+
+- :rocket: Core Events & Devices are broadcast as CoT at most once every 10s per Entity - a create or update is still sent immediately unless that Entity was broadcast within the last 10s, in which case the next scheduled sweep carries it
+- :rocket: `POST /api/core/device` mirrors `POST /api/core/event` - `channels` is required for users and a Connection or Layer token that omits it shares the Device with the active Channels of its Connection, so machine-created Devices are broadcast to the map instead of sitting unshared
+- :rocket: `PATCH /api/core/device/:device` mirrors the Event API - `channels` can no longer be cleared, and a Device of a Connection that has no Channels inherits the active Channels of its Connection on its next PATCH so previously unshared Devices reach the map
+- :rocket: `PATCH /api/core/event/:event` fills in the active Channels of the Connection for an Event of a Connection that has none, the same as Devices
+- :rocket: Connection & Layer tokens can read a Device shared with an active Channel of their Connection, the same rule Events already followed - editing still requires the creator
+- :rocket: Access control and Channel sharing for Core Events & Devices is shared through one `EntityControl` instead of separate Event & Device control classes
+
+### v13.112.3 - 2026-10-21
+
+- :Bug: Centralize read/write operations to avoid overlay positional drift between Dexie and MapLibre
+
+### v13.112.2 - 2026-10-21
+
+- :tada: Certificate metadata returned by the Server, Connection & User APIs now includes `channels` - whether TAK Server signed the certificate with the channels Extended Key Usage (OID `1.2.840.113549.1.9.7`); certificates without it have their channel selection ignored by TAK Server. The Connection card, Server settings, Admin Overview, Admin User page, and the Admin Users list show the state as a `Channels` / `No Channels` badge
+- :white_check_mark: Queue mock TAK Server writes for streaming connections still completing their TLS handshake so chat and reconnect tests no longer race the server-side `secureConnection` event under Node 26.12.1
+- :bug: Install `gdal-driver-all` in the events task image - Alpine splits GDAL drivers into subpackages and the Parquet and PDF drivers the task uses were missing
+- :rocket: Install Node.js in the API image from the official `node:26-alpine3.24` image instead of Alpine's `nodejs-current` package so security releases (October 2026: Brotli RCE, TLS hostname bypass) ship as soon as upstream publishes them
+- :rocket: Build the events task on `node:26-alpine3.24` with GDAL 3.13.3 from Alpine 3.24 packages instead of the `osgeo/gdal` Alpine 3.23 image
+- :bug: `PATCH /api/basemap/:basemapid` no longer defaults `scope` to `user` or `tilesize` to `256` when omitted, so editing a single field of a Server scoped basemap keeps it Server scoped (#1947)
+
+### v13.112.1 - 2026-10-21
+
+- :bug: Send `Cache-Control: no-store` from the nginx SPA fallback so browsers never heuristically cache `index.html` under a misrouted path (#1949)
+- :bug: The mobile app is only able to show the SPA at this time and navigation events to other pages result in an ugly reload. Hide all nav elements that nav to other parts of the web app - IE Board/Video/Admin etc when on mobile
+
+### v13.112.0 - 2026-10-21
+
+- :tada: Add a Devices menu listing Core Devices from the Device API, falling back to the Device markers already on the map when offline
+- :tada: Add a Core Device sidebar for viewing and editing a Device, reached from a Device marker the same way Events are
+- :rocket: Open the Core Device a marker was generated from when clicking a Device CoT, with the same offline fallback Events have, and sync dragged Device markers back to the Device API
+- :rocket: Broadcast Core Devices with a `p` Link of type `core-device` carrying the Device UUID so clients can open the Device a marker was generated from
+
+### v13.111.3 - 2026-10-20
+
+- :rocket: Allow global search to search through remarks field
+
+### v13.111.2 - 2026-10-20
+
+- :bug: FeatureServer basemap tiles derive the Esri quantization tolerance from the tile zoom (one unit per 4096th of the tile width) instead of a fixed 0.001 degrees - the fixed value snapped geometry to a ~100m grid and collapsed most parcels once tiles were requested as Esri JSON, which honours quantization where `f=geojson` ignored it
+- :bug: Badges that relied on the default white badge text (Layer & Token permissions, basemap type selector, settings permissions, etc.) now use the theme body color so they are legible in light mode
+- :tada: Links section shows `r-u` links to images (by mime or URL extension) as thumbnails loaded through the `/api/proxy/image` API
+
+### v13.111.1 - 2026-10-18
+
+- :arrow_up: Update `@tak-ps/maplibre-gl` to 6.15.0 (upstream MapLibre 6.15.0 with the worker restart fork)
+- :rocket: Mouse drag rotate & pitch now turn the map around the point under the pointer (`dragRotate: { around: 'pointer' }`) instead of the map center
+- :tada: Layer environment inputs carrying an `@widget: type` hint are edited with the MIL-STD-2525E type picker (requires the pending vue-tabler `TablerSchema` widget slot)
+- :rocket: User rows in feature lists (Search Box, Mission Layers, etc.) use the same `FeatureRow` layout and height as other features, with the team puck in the icon slot and team/role as the subtitle
+- :bug: FeatureServer basemaps now request Esri JSON and nest polygon holes themselves - ArcGIS `f=geojson` flattened multipart holes into standalone polygons, which rendered as double-filled shapes instead of cutouts
+
+### v13.111.0 - 2026-10-16
+
+- :rocket: Surface Overlays in Search Box
+- :rocket: Surface Feature Type (and cache it in local client) in FeatureRow
+- :tada: UX overhaul of Search Box
+
+### v13.110.2 - 2026-10-15
+
+- :tada: `POST /api/core/event` - `channels` is now optional for Connection & Layer tokens, which share the Event with the Channels of their Connection when it is omitted, matching the Layer Mapping submit path
+
+### v13.110.1 - 2026-10-15
+
+- :bug: Allow Coordinate component to place label to the left or on top - Closes: https://github.com/dfpc-coe/CloudTAK/issues/1931
+- :arrow_up: Migrate the video player from video.js 8 to Video.js 10 (`@videojs/html` live-video web components); WebRTC (WHEP) & HLS playback engines and stream recovery are unchanged
+
+### v13.110.0 - 2026-10-14
+
+- :tada: Permissions modal now shows a location disclosure with explicit consent before the system location prompt (or settings hand-off) on every platform; the location row describes background use on native, and the footer is `Skip for now` / `Refresh` / `Done` with `Done` enabled once required permissions are satisfied
+- :tada: The Admin Connection now broadcasts located Core Devices as CoT alongside Core Events - one stream over `core_entity` joins both side tables, and Device create/update/submit trigger an immediate broadcast like Events do (`hub.coreEntitySubmit`); Device specific CoT details are future work
+- :rocket: Rename Event-specific `core-entity` files & `CoreEntity*` identifiers to `core-event` / `CoreEvent*` (routes, lib, tests, Board/Assignment/Effect/Response tables & models, enums, TypeBox types, `hub.coreEventSubmit`) - the name predated the CoreEntity inheritance model; DB table names & API paths are unchanged
+- :tada: `DELETE /api/core/event/:event` & `DELETE /api/core/device/:device` accept Layer & Connection tokens holding the `event:delete` / `device:delete` permission - a token can only delete records of its own Connection
+
+### v13.109.2 - 2026-10-14
+
+- :rocket: change AGOL text to be `API Key` instead of Legacy Key as the new API Keys are submitted the same way just with a max 1 year lifespan
+
+### v13.109.1 - 2026-10-12
+
+- :bug: Allow Schema UI to represent & edit Array<primitive>
+- :tada: Add `attachment:create` & `attachment:read` scopes so Layer & Connection tokens can upload, list & download Attachments
+
+### v13.109.0 - 2026-10-12
+
+- :rocket: Visual Redesign of CoT Sidebar
+
+### v13.108.3 - 2026-10-09
+
+- :bug: If the user's certificate is invalidated and regenerated by a new CloudTAK Login, if the old certificate was active in the pool it would attempt to reconnect and never receive the new certificate. The end result is the client would never get new data with the new certificate until their client was disconnected for > 60s
+
+### v13.108.2 - 2026-10-09
+
+- :rocket: Migrate Draw tools to be floating panes
+- :bug: Open Floating Panes as modals on mobile - Closes: https://github.com/dfpc-coe/CloudTAK/issues/1815 Closes: https://github.com/dfpc-co
 
 ### v13.108.1 - 2026-10-08
 

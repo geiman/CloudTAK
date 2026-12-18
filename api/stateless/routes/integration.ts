@@ -7,14 +7,9 @@ import ECR from '../lib/aws/ecr.js';
 import type ConfigStateless from '../config.js';
 import { Integration, Layer as LayerSchema } from '../../common/schema.js';
 import { StandardResponse, IntegrationResponse } from '../../common/types.js';
-import * as Default from '../lib/limits.js';
-import { isSafeUrl } from '@tak-ps/node-safeurl';
+import * as Default from '../lib/constants.js';
+import { isSafeUrl, fetch as safeFetch } from '@tak-ps/node-safeurl';
 import { StaticCapabilitiesSchema } from '@tak-ps/etl';
-
-export enum IntegrationSchemaEnum {
-    OUTPUT = 'schema:output',
-    INPUT = 'schema:input',
-}
 
 export default async function router(schema: Schema, config: ConfigStateless) {
     /** Whether any Layer runs the given version of a registered Integration */
@@ -94,9 +89,10 @@ export default async function router(schema: Schema, config: ConfigStateless) {
             readme: Type.Optional(Type.String()),
         }),
         res: IntegrationResponse,
+        security: Auth.security({ admin: true }),
     }, async (req, res) => {
         try {
-            await Auth.as_user(config, req, { admin: true });
+            await Auth.as_user(config, req);
 
             const integration = await config.models.Integration.generate(req.body);
 
@@ -114,9 +110,10 @@ export default async function router(schema: Schema, config: ConfigStateless) {
             integrationid: Type.Integer(),
         }),
         res: StandardResponse,
+        security: Auth.security({ admin: true }),
     }, async (req, res) => {
         try {
-            await Auth.as_user(config, req, { admin: true });
+            await Auth.as_user(config, req);
 
             const layers = await config.models.Layer.count({
                 where: eq(LayerSchema.task, req.params.integrationid),
@@ -248,9 +245,10 @@ export default async function router(schema: Schema, config: ConfigStateless) {
         }),
         description: 'Delete a given Integration version from the Registry',
         res: StandardResponse,
+        security: Auth.security({ admin: true }),
     }, async (req, res) => {
         try {
-            await Auth.as_user(config, req, { admin: true });
+            await Auth.as_user(config, req);
 
             const { tasks } = await ECR.versions();
 
@@ -310,9 +308,10 @@ export default async function router(schema: Schema, config: ConfigStateless) {
             })),
         }),
         res: IntegrationResponse,
+        security: Auth.security({ admin: true }),
     }, async (req, res) => {
         try {
-            await Auth.as_user(config, req, { admin: true });
+            await Auth.as_user(config, req);
 
             const integration = await config.models.Integration.commit(req.params.integrationid, req.body);
 
@@ -344,7 +343,10 @@ export default async function router(schema: Schema, config: ConfigStateless) {
                     const { safe, reason } = await isSafeUrl(integration.readme);
                     if (!safe) throw new Err(400, null, `Blocked URL: ${reason}`);
                 }
-                const readmeres = await fetch(integration.readme);
+                const readmeres = await safeFetch(integration.readme, {
+                    safeUrl: process.env.StackName !== 'test',
+                    maxBytes: Default.ExternalReadmeBytes,
+                });
                 res.json({
                     body: await readmeres.text(),
                 });

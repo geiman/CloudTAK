@@ -1,6 +1,6 @@
-FROM alpine:3.24 AS data
+FROM node:26-alpine3.24 AS data
 
-ARG DATA_SOURCE_URL=https://github.com/dfpc-coe/CloudTAK-Data/archive/refs/tags/v1.2.0.zip
+ARG DATA_SOURCE_URL=https://github.com/dfpc-coe/CloudTAK-Data/archive/refs/tags/v1.3.0.zip
 ARG USE_LOCAL_ZIP=false
 
 WORKDIR /tmp/data
@@ -8,9 +8,19 @@ WORKDIR /tmp/data
 COPY api/data.zip* ./
 
 RUN if [ "$USE_LOCAL_ZIP" != "true" ]; then wget -O data.zip "$DATA_SOURCE_URL"; fi \
-    && unzip data.zip \
+    && unzip -q data.zip \
     && mkdir /data \
-    && cp -r CloudTAK-Data-*/* /data/
+    && cd CloudTAK-Data-* \
+    && cp -r basemaps /data/ \
+    && if [ -f build.ts ]; then \
+        npm install --omit=dev \
+        && npm run build -- /data; \
+    else \
+        cp -r iconsets /data/; \
+    fi
+
+# https://hub.docker.com/_/node
+FROM node:26-alpine3.24 AS node
 
 # https://hub.docker.com/_/nginx
 FROM nginx:alpine3.24
@@ -23,7 +33,14 @@ WORKDIR $HOME
 ARG API_URL
 ARG WEB_PLUGINS
 
-RUN apk add --no-cache git nodejs-current npm python3 make bash g++ openssl postgresql-client grep wget unzip perf
+RUN apk add --no-cache git libstdc++ python3 make bash g++ openssl postgresql-client grep wget unzip perf
+
+COPY --from=node /usr/local/bin/node /usr/local/bin/
+COPY --from=node /usr/local/include/node /usr/local/include/node
+COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
+
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 
 WORKDIR $HOME/api
 
@@ -36,10 +53,12 @@ WORKDIR $HOME/app
 
 ADD app/package.json ./
 ADD app/package-lock.json ./
+COPY app/src-cap/ ./src-cap/
 
 RUN npm install
 
 COPY api/ $HOME/api/
+COPY tasks/pmtiles/derived-types.d.ts $HOME/tasks/pmtiles/derived-types.d.ts
 COPY app/ $HOME/app/
 
 WORKDIR $HOME/api

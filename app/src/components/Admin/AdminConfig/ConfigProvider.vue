@@ -1,97 +1,51 @@
 <template>
-    <SlideDownHeader
-        v-model='isOpen'
-        label='COTAK OAuth Provider'
+    <ConfigPage
+        v-model:edit='edit'
+        :loading='loading'
+        :err='err'
+        @save='save'
+        @cancel='fetch'
     >
-        <template #icon>
-            <IconKey
-                :size='18'
-                stroke='1'
-                color='#6b7990'
-                class='ms-2 me-1'
+        <ConfigGroup>
+            <ConfigField
+                v-model='config["provider::url"]'
+                :edit='edit'
+                :icon='IconLink'
+                title='Provider URL'
+                description='Base URL of the OAuth provider.'
+                mono
             />
-        </template>
-        <template #right>
-            <TablerIconButton
-                v-if='!edit && isOpen'
-                title='Edit'
-                @click.stop='edit = true'
-            >
-                <IconPencil stroke='1' />
-            </TablerIconButton>
-            <div
-                v-else-if='edit && isOpen'
-                class='d-flex gap-1'
-            >
-                <TablerIconButton
-                    color='rgba(var(--tblr-primary-rgb), 0.14)'
-                    title='Save'
-                    @click.stop='save'
-                >
-                    <IconDeviceFloppy
-                        color='rgb(var(--tblr-primary-rgb))'
-                        stroke='1'
-                    />
-                </TablerIconButton>
-                <TablerIconButton
-                    title='Cancel'
-                    @click.stop='edit = false; fetch()'
-                >
-                    <IconX stroke='1' />
-                </TablerIconButton>
-            </div>
-        </template>
-        <div class='col-lg-12 py-2 px-2'>
-            <TablerLoading v-if='loading' />
-            <template v-else>
-                <TablerAlert
-                    v-if='err'
-                    :err='err'
-                />
-                <div class='row'>
-                    <div class='col-lg-12'>
-                        <TablerInput
-                            v-model='config[`provider::url`]'
-                            label='Provider URL'
-                            :disabled='!edit'
-                        />
-                    </div>
-                    <div class='col-lg-12'>
-                        <TablerInput
-                            v-model='config[`provider::secret`]'
-                            label='Provider Secret'
-                            :disabled='!edit'
-                        />
-                    </div>
-                    <div class='col-lg-12'>
-                        <TablerInput
-                            v-model='config[`provider::client`]'
-                            label='Provider Client'
-                            :disabled='!edit'
-                        />
-                    </div>
-                </div>
-            </template>
-        </div>
-    </SlideDownHeader>
+            <ConfigField
+                v-model='config["provider::client"]'
+                :edit='edit'
+                :icon='IconId'
+                title='Client'
+                description='Client identifier registered with the provider.'
+                mono
+            />
+            <ConfigField
+                v-model='config["provider::secret"]'
+                :edit='edit'
+                :icon='IconKey'
+                title='Secret'
+                description='Client secret issued by the provider.'
+                secret
+            />
+        </ConfigGroup>
+    </ConfigPage>
 </template>
 
 <script setup lang="ts">
-import SlideDownHeader from '../../CloudTAK/util/SlideDownHeader.vue';
-import { ref, watch, onMounted } from 'vue';
+import { ref, onMounted } from 'vue';
 import { server } from '../../../std.ts';
 import {
-    TablerLoading,
-    TablerInput,
-    TablerIconButton,
-    TablerAlert
-} from '@tak-ps/vue-tabler';
-import {
-    IconPencil,
-    IconDeviceFloppy,
-    IconX,
-    IconKey
+    IconLink,
+    IconId,
+    IconKey,
 } from '@tabler/icons-vue';
+import ConfigPage from './util/ConfigPage.vue';
+import ConfigGroup from './util/ConfigGroup.vue';
+import ConfigField from './util/ConfigField.vue';
 
 interface ProviderConfig {
     'provider::url': string;
@@ -99,7 +53,6 @@ interface ProviderConfig {
     'provider::client': string;
 }
 
-const isOpen = ref<boolean>(false);
 const loading = ref<boolean>(false);
 const edit = ref<boolean>(false);
 const err = ref<Error | null>(null);
@@ -111,11 +64,7 @@ const config = ref<ProviderConfig>({
 });
 
 onMounted(() => {
-     if (isOpen.value) void fetch();
-});
-
-watch(isOpen, (newState) => {
-    if (newState && !edit.value) void fetch();
+     void fetch();
 });
 
 async function fetch(): Promise<void> {

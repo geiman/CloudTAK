@@ -4,12 +4,13 @@ import Err from '@openaddresses/batch-error';
 import Auth, { AuthResourceAccess, AuthUser } from '../../common/auth.js';
 import { Data, Connection } from '../../common/schema.js';
 import type ConfigStateless from '../config.js';
+import ConnectionControl from '../../common/control/connection.js';
 import S3 from '../../common/aws/s3.js';
 import { sql, inArray, and } from 'drizzle-orm';
 import DataMission from '../lib/data-mission.js';
 import { StandardResponse, DataResponse, DataListResponse } from '../../common/types.js';
 import { MissionSubscriberRole } from '@tak-ps/node-tak/lib/api/mission';
-import * as Default from '../lib/limits.js';
+import * as Default from '../lib/constants.js';
 
 export default async function router(schema: Schema, config: ConfigStateless) {
     await schema.get('/data', {
@@ -81,6 +82,7 @@ export default async function router(schema: Schema, config: ConfigStateless) {
             total: Type.Integer(),
             items: Type.Array(DataListResponse),
         }),
+        security: Auth.security({ resources: [AuthResourceAccess.CONNECTION] }),
     }, async (req, res) => {
         try {
             if (req.params.connectionid === 0) {
@@ -90,7 +92,7 @@ export default async function router(schema: Schema, config: ConfigStateless) {
                     resources: [{ access: AuthResourceAccess.CONNECTION, id: req.params.connectionid }],
                 }, req.params.connectionid);
 
-                if (connection.readonly) throw new Err(400, null, 'Connection is Read-Only mode');
+                ConnectionControl.assertWritable(connection);
             }
 
             const list = await config.models.Data.list({
@@ -128,6 +130,7 @@ export default async function router(schema: Schema, config: ConfigStateless) {
             mission_role: Type.Optional(Type.Enum(MissionSubscriberRole)),
         }),
         res: DataResponse,
+        security: Auth.security({ resources: [AuthResourceAccess.CONNECTION] }),
     }, async (req, res) => {
         try {
             let username: string | null = null;
@@ -139,7 +142,7 @@ export default async function router(schema: Schema, config: ConfigStateless) {
                     resources: [{ access: AuthResourceAccess.CONNECTION, id: req.params.connectionid }],
                 }, req.params.connectionid);
 
-                if (connection.readonly) throw new Err(400, null, 'Connection is Read-Only mode');
+                ConnectionControl.assertWritable(connection);
                 username = auth instanceof AuthUser ? auth.email : null;
             }
 
@@ -149,6 +152,7 @@ export default async function router(schema: Schema, config: ConfigStateless) {
 
             let data = await config.models.Data.generate({
                 ...req.body,
+                name: req.body.name.trim(),
                 connection: req.params.connectionid,
                 username,
             });
@@ -193,6 +197,7 @@ export default async function router(schema: Schema, config: ConfigStateless) {
             mission_sync: Type.Optional(Type.Boolean()),
         }),
         res: DataResponse,
+        security: Auth.security({ resources: [AuthResourceAccess.DATA, AuthResourceAccess.CONNECTION] }),
     }, async (req, res) => {
         try {
             if (req.params.connectionid === 0) {
@@ -205,7 +210,7 @@ export default async function router(schema: Schema, config: ConfigStateless) {
                     ],
                 }, req.params.connectionid);
 
-                if (connection.readonly) throw new Err(400, null, 'Connection is Read-Only mode');
+                ConnectionControl.assertWritable(connection);
             }
 
             if (req.body.mission_diff && await config.models.Layer.augmented_count({
@@ -252,6 +257,7 @@ export default async function router(schema: Schema, config: ConfigStateless) {
             dataid: Type.Integer({ minimum: 1 }),
         }),
         res: DataResponse,
+        security: Auth.security({ resources: [AuthResourceAccess.DATA, AuthResourceAccess.CONNECTION] }),
     }, async (req, res) => {
         try {
             if (req.params.connectionid === 0) {
@@ -264,7 +270,7 @@ export default async function router(schema: Schema, config: ConfigStateless) {
                     ],
                 }, req.params.connectionid);
 
-                if (connection.readonly) throw new Err(400, null, 'Connection is Read-Only mode');
+                ConnectionControl.assertWritable(connection);
             }
 
             const data = await config.models.Data.from(req.params.dataid);
@@ -298,6 +304,7 @@ export default async function router(schema: Schema, config: ConfigStateless) {
             dataid: Type.Integer({ minimum: 1 }),
         }),
         res: StandardResponse,
+        security: Auth.security({ resources: [AuthResourceAccess.CONNECTION] }),
     }, async (req, res) => {
         try {
             if (req.params.connectionid === 0) {
@@ -307,7 +314,7 @@ export default async function router(schema: Schema, config: ConfigStateless) {
                     resources: [{ access: AuthResourceAccess.CONNECTION, id: req.params.connectionid }],
                 }, req.params.connectionid);
 
-                if (connection.readonly) throw new Err(400, null, 'Connection is Read-Only mode');
+                ConnectionControl.assertWritable(connection);
             }
 
             const data = await config.models.Data.from(req.params.dataid);
